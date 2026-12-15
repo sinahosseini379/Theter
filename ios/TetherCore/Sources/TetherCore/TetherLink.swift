@@ -58,6 +58,12 @@ public final class TetherLink: NSObject {
     private var channel: CBL2CAPChannel?
     private var rxChar: CBCharacteristic?
     private var txChar: CBCharacteristic?
+    private var wakeChar: CBCharacteristic?
+    private var resettingTX = false
+    private var waitingWrite = false
+    private var setupStep = "services"
+    private var directNext = true
+    private var directAttempt = false
     private var transport = "none"
     private var reader = RecordReader()
     private var outBuffer = Data()
@@ -288,6 +294,11 @@ public final class TetherLink: NSObject {
             i?.close(); o?.close()
         }
         channel = nil
+        resettingTX = false
+        waitingWrite = false
+        wakeChar = nil
+        rxChar = nil
+        txChar = nil
         voice = nil
         session = nil
         handshake = nil
@@ -377,9 +388,12 @@ public final class TetherLink: NSObject {
     /// waiting for iOS's 30 s ATT timeout.
     private var setupWatchdog: DispatchWorkItem?
     private func armSetupWatchdog() {
+        setupStep = "services"
         setupWatchdog?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self, !self.state.isConnected, self.peripheral?.state == .connected else { return }
+            self.log("S8 v8: timeout at " + self.setupStep)
+            self.directNext = !self.directAttempt
             self.failAndRetry("setup timed out")
         }
         setupWatchdog = item
@@ -435,6 +449,8 @@ public final class TetherLink: NSObject {
         let hs = CentralHandshake(staticKey: store.staticKey(), peerStatic: peerKey, token: pairing?.token)
         handshake = hs
         state = .handshaking
+        setupStep = "HELLO"
+        log("S8 v8: sending HELLO over " + name)
         write(hs.hello().encoded())
     }
 
@@ -453,6 +469,15 @@ public final class TetherLink: NSObject {
                 outBuffer.removeFirst(n)
             }
         } else if let p = peripheral, let rx = rxChar {
+            guard !waitingWrite else { return }
+            if directAttempt && handshake != nil && rx.properties.contains(.write) && !outBuffer.isEmpty {
+                // Use acknowledged writes during setup only. Never overlap fragments.
+                let n = min(20, outBuffer.count)
+                waitingWrite = true
+                p.writeValue(Data(outBuffer.prefix(n)), for: rx, type: .withResponse)
+                outBuffer.removeFirst(n)
+                return
+            }
             let chunk = max(20, p.maximumWriteValueLength(for: .withoutResponse))
             while !outBuffer.isEmpty && p.canSendWriteWithoutResponse {
                 let n = min(chunk, outBuffer.count)
@@ -519,6 +544,8 @@ public final class TetherLink: NSObject {
                 }
                 throw HandshakeError.rejected(reason)
             }
+            setupStep = "FINISH"
+            log("S8 v8: HELLO reply received")
             let (s, fin) = try hs.receive(r)
             keys = hs.keys
             session = s
@@ -529,6 +556,8 @@ public final class TetherLink: NSObject {
         if handshake != nil {
             try CentralHandshake.verifyFinish(session, keys: keys, record: r)
             handshake = nil
+            directNext = true
+            if let wake = wakeChar, !wake.isNotifying { peripheral?.setNotifyValue(true, for: wake) }
             if pairing != nil {
                 pairing = nil
                 pairingRejectTimer?.cancel(); pairingRejectTimer = nil
@@ -701,6 +730,11 @@ extension TetherLink: CBPeripheralDelegate {
         log("Android phone services changed")
         switch ServicesChanged.action(settingUp: settingUp && channel == nil, hasSession: session != nil, transport: transport) {
         case .rediscover:
+            guard p === peripheral else { return }
+            resetSession(reason: "GATT handles changed during setup")
+            settingUp = true
+            state = .connecting
+            armSetupWatchdog()
             p.discoverServices([TetherUUID.service])
         case .checkSession:
             // Another app on the Android phone may have changed its GATT services; Tether restarting there closes the
@@ -731,6 +765,7 @@ extension TetherLink: CBPeripheralDelegate {
             if refreshingCharacteristics { refreshingCharacteristics = false; return }   // the session check decides
             failAndRetry("service not found"); return
         }
+        setupStep = "characteristics"
         p.discoverCharacteristics([TetherUUID.psm, TetherUUID.rx, TetherUUID.tx, TetherUUID.wake], for: s)
     }
 
@@ -748,20 +783,25 @@ extension TetherLink: CBPeripheralDelegate {
             }
             return
         }
-        for c in s.characteristics ?? [] {
-            switch c.uuid {
-            // Nothing here needs link encryption: Tether's own pairing secures the link, never a Bluetooth bond.
-            case TetherUUID.psm: p.readValue(for: c)
-            case TetherUUID.rx: rxChar = c
-            case TetherUUID.tx: txChar = c
-            case TetherUUID.wake: p.setNotifyValue(true, for: c) // notifications wake us when suspended
-            default: break
-            }
+        guard p === peripheral, settingUp, transport == "none", txChar == nil else { return }
+        let chars = s.characteristics ?? []
+        rxChar = chars.first { $0.uuid == TetherUUID.rx }
+        txChar = chars.first { $0.uuid == TetherUUID.tx }
+        wakeChar = chars.first { $0.uuid == TetherUUID.wake }
+        guard txChar != nil, rxChar != nil else { failAndRetry("missing GATT handles"); return }
+        directAttempt = directNext
+        if !directAttempt, let psm = chars.first(where: { $0.uuid == TetherUUID.psm }) {
+            setupStep = "PSM"
+            p.readValue(for: psm)
+        } else {
+            startGattFallback("direct S8 setup")
         }
     }
 
     public func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
+        guard p === peripheral else { return }
         if c.uuid == TetherUUID.psm {
+            guard !directAttempt, settingUp, transport == "none" else { return }
             guard error == nil, let v = c.value, v.count >= 2 else {
                 // No L2CAP without the PSM, but the link does not need it: an Android phone build that still asks for
                 // encryption, a broken bond left by Bluetooth tethering ("insufficient encryption key size"), or a
@@ -778,7 +818,7 @@ extension TetherLink: CBPeripheralDelegate {
             let fallback = DispatchWorkItem { [weak self] in self?.startGattFallback("L2CAP timeout") }
             l2capTimer = fallback
             queue.asyncAfter(deadline: .now() + 6, execute: fallback)
-        } else if c.uuid == TetherUUID.tx, let v = c.value {
+        } else if c === txChar, transport == "gatt", let v = c.value {
             received(v)
         } else if c.uuid == TetherUUID.wake {
             wokenByPhone()
@@ -787,7 +827,7 @@ extension TetherLink: CBPeripheralDelegate {
 
     public func peripheral(_ p: CBPeripheral, didOpen ch: CBL2CAPChannel?, error: Error?) {
         l2capTimer?.cancel(); l2capTimer = nil
-        if channel != nil || transport != "none" {
+        if p !== peripheral || directAttempt || !settingUp || channel != nil || transport != "none" {
             // Late or duplicate channel (e.g. GATT fallback already running): never restart a live session.
             let i: InputStream? = ch?.inputStream, o: OutputStream? = ch?.outputStream
             i?.close(); o?.close()
@@ -813,11 +853,36 @@ extension TetherLink: CBPeripheralDelegate {
         guard channel == nil, transport == "none", let p = peripheral, let tx = txChar, rxChar != nil else { return }
         log("GATT fallback: \(why)")
         if L2capUpgrade.worthRetrying(why) { l2capOpenFailed = true }
-        p.setNotifyValue(true, for: tx)
+        resettingTX = directAttempt && tx.isNotifying
+        setupStep = resettingTX ? "TX reset" : "TX subscribe"
+        log("S8 v8: " + setupStep)
+        p.setNotifyValue(!resettingTX, for: tx)
     }
 
     public func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor c: CBCharacteristic, error: Error?) {
-        if c.uuid == TetherUUID.tx, c.isNotifying, channel == nil, transport == "none" { openTransport("gatt") }
+        guard p === peripheral, c === txChar, settingUp, channel == nil, transport == "none" else { return }
+        if let error {
+            directNext = !directAttempt
+            failAndRetry("TX subscription: " + error.localizedDescription)
+            return
+        }
+        if resettingTX && !c.isNotifying {
+            resettingTX = false
+            setupStep = "TX subscribe"
+            p.setNotifyValue(true, for: c)
+        } else if c.isNotifying && !resettingTX { openTransport("gatt") }
+    }
+
+    public func peripheral(_ p: CBPeripheral, didWriteValueFor c: CBCharacteristic, error: Error?) {
+        guard p === peripheral, c === rxChar, waitingWrite else { return }
+        waitingWrite = false
+        if let error {
+            directNext = false
+            failAndRetry("RX write: " + error.localizedDescription)
+            return
+        }
+        if outBuffer.isEmpty && handshake != nil { log("S8 v8: acknowledged " + setupStep) }
+        flush()
     }
 
     public func peripheralIsReady(toSendWriteWithoutResponse p: CBPeripheral) { flush() }
