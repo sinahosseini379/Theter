@@ -1,6 +1,8 @@
 package app.tether.audio
 
 import app.tether.helper.CallAudio
+import app.tether.helper.S8Voice
+import app.tether.helper.CallForward.State
 import app.tether.helper.S8Receiver
 import app.tether.helper.S8Receiver.Action
 import app.tether.helper.CallAudio.OutputAction
@@ -15,6 +17,17 @@ import org.junit.Test
 
 /** Which of the phone's own mutes a bridged call uses (issue #2: a muted uplink on a Galaxy Z Fold 6). */
 class LocalMutesTest {
+    @Test fun secondOnlyOnOwnedActiveRoute() {
+        assertTrue(S8Voice.eligible(true,true,true,true,State.OFF,State.OFF))
+        for (i in 0..3) assertFalse(S8Voice.eligible(i!=0,i!=1,i!=2,i!=3,State.OFF,State.OFF))
+    }
+    @Test fun neverTakeOverVendorModes() {
+        for (s in listOf(State.ABSENT, State.ON)) {
+            assertFalse(S8Voice.eligible(true,true,true,true,s,State.OFF))
+            assertFalse(S8Voice.eligible(true,true,true,true,State.OFF,s))
+        }
+    }
+
     @Test fun connectOnlyDuringActiveBridge() {
         assertEquals(Action.KEEP, S8Receiver.decide(false,false,false,false,false,true))
         assertEquals(Action.CONNECT, S8Receiver.decide(false,false,true,false,false,true))

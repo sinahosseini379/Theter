@@ -229,6 +229,7 @@ object HelperMain {
             val ss = ServerSocket().apply { reuseAddress = true; bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 8) }
             ShellEnv.log("listening on 127.0.0.1:$port")
             // A helper that died mid-call would leave the phone muted for its next call: always start clean.
+            S8Voice.stop()
             S8Receiver.recover()
             CallAudio.restoreLocalCallAudio()
             // Whether the codec can take the phone's mics out of calls (asks su once; never holds up the app's connect).
@@ -717,7 +718,7 @@ object HelperMain {
                         far.stop()
                     }
             }, "far-end").apply { start() })
-            if (inject != null) {
+            if (inject != null || wantsSecond()) {
                 threads.add(Thread({
                     // No silence padding: an underrunning AudioTrack plays silence by itself, while padded
                     // silence would sit in the buffer and push every later frame back. The buffer corrects the delay
@@ -750,6 +751,26 @@ object HelperMain {
             startWatch(gen)
         }
 
+        private fun wantsSecond() = S8Receiver.supported && !testLine && !callFwdBlocked &&
+            lastStart?.optString("callFwd") == "s8-second"
+
+        // With audioLock held. Preserve the active downlink while changing the uplink.
+        private fun openSecond() {
+            if (!S8Voice.enable()) return
+            try {
+                val track = CallAudio.openInject("callfwd", rate, injectMs)
+                halts.add { track.halt() }
+                up.clear()
+                inject = track
+                injectWhy = "S8 second switch only; local microphone may remain live"
+                localNote = "S8 virtual headphone; phone mic unverified"
+                info(startInfo())
+            } catch (e: Throwable) {
+                S8Voice.stop()
+                ShellEnv.log("S8 second path failed: $e")
+            }
+        }
+
         /** Once a second: what a person reporting "no audio" needs in the link log (PathWatch). */
         private fun startWatch(gen: Int) {
             val w = PathWatch(testLine)
@@ -757,6 +778,8 @@ object HelperMain {
                 var lastPlayed = -1L; var lastWrites = 0
                 var lastInj: Inject? = null
                 var slowSaid = false
+                var secondTried = false
+                var secondOpen = false
                 watchMeter.take()
                 while (running && callGen == gen) {
                     repeat(10) { tick ->
@@ -765,7 +788,20 @@ object HelperMain {
                             !testLine && running && callGen == gen && audioLock.tryLock()) {
                             try {
                                 if (running && callGen == gen && pathsOpen && localMuted && fwd?.on != true) {
-                                    if (S8Receiver.supported) S8Receiver.update(callActive && capture != null && inject == null)
+                                    if (S8Receiver.supported) {
+                                        S8Receiver.update(callActive && capture != null && (inject == null || secondOpen))
+                                        if (secondOpen && (!callActive || !S8Voice.routed())) {
+                                            S8Voice.stop()
+                                            fallBack(gen, CallForward.OffReason.HEADSET)
+                                            return@Thread
+                                        }
+                                        if (!secondTried && wantsSecond() && activeForMs() >= 400 && inject == null &&
+                                            capture?.name == "voice_downlink" && S8Voice.routed()) {
+                                            secondTried = true
+                                            openSecond()
+                                            secondOpen = inject != null
+                                        }
+                                    }
                                     else CallAudio.quietS8Output(capture != null && inject == null, initial = false)
                                 }
                             } finally { audioLock.unlock() }
@@ -795,6 +831,10 @@ object HelperMain {
                         } else if (hz > 0) slowSaid = true
                     }
                     val e = w.second(PathWatch.Second(callActive, df, dnz, waiting, delta)) ?: continue
+                    if (secondOpen && e == PathWatch.Event.UP_STUCK) {
+                        fallBack(gen, CallForward.OffReason.VOICE_MISSING)
+                        return@Thread
+                    }
                     var text = PathWatch.text(e, capture?.name, inj?.name, inj?.routedTo())
                     // A track nobody takes: try the next inject method (not on the test line, whose far end is simulated).
                     if (e == PathWatch.Event.UP_STUCK && !testLine && switchInject(gen, "its play position stood still")) text += "; trying the next inject method"
@@ -1175,6 +1215,7 @@ object HelperMain {
                     .apply { echo?.let { put("echo", it.json()) } }))
             }.onFailure { ShellEnv.log("call-end stats: ${CallAudio.describe(it)}") }
             running = false
+            S8Voice.stop()
             S8Receiver.stop()
             callGen++
             checkGen++

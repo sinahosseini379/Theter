@@ -12,6 +12,7 @@ object S8Receiver {
     val supported get() = Build.MODEL == "SM-G950F" && Build.VERSION.SDK_INT == 36
     private val marker = File("/data/local/tmp/tether-s8-v12-receiver")
     private var owned = false
+    val hasRoute get() = owned
     private var tried = false
     private var since = 0L
     private const val HP = AudioDeviceInfo.TYPE_WIRED_HEADPHONES

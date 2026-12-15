@@ -155,6 +155,18 @@ class SettingsActivity : Screen() {
      */
     private fun callForwarding(c: LinearLayout) {
         if (!Build.MANUFACTURER.equals("samsung", ignoreCase = true)) return
+        if (Build.MODEL == "SM-G950F" && Build.VERSION.SDK_INT == 36) {
+            val fa = resources.configuration.locales[0].language == "fa"
+            val label = if (fa) "میکروفون آیفون (S8)" else "iPhone microphone (S8)"
+            row(c, null, Tone.NEUTRAL, label,
+                if (fa) "آزمایشی، فقط مسیر دوم. میکروفون سامسونگ هم ممکن است فعال بماند. تغییر برای تماس بعدی اعمال می‌شود."
+                else "Experimental second switch only. Both mics may be live. Changes apply on the next call.",
+                end = toggle(app.prefs.getBoolean("s8_second_v14", false), label) { on ->
+                    if (on) app.hub.audio.setCallFwdAllowed(false)
+                    app.prefs.edit().putBoolean("s8_second_v14", on).apply()
+                })
+            return
+        }
         row(c, null, Tone.NEUTRAL, getString(R.string.ui_callfwd_switch), getString(R.string.ui_callfwd_switch_sub),
             end = toggle(app.hub.audio.callFwdAllowed, getString(R.string.ui_callfwd_switch)) { on -> app.hub.audio.setCallFwdAllowed(on) })
     }
