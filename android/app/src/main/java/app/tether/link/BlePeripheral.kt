@@ -77,7 +77,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
     @Synchronized fun start() {
         if (running || !enabled) return
         running = true
-        LinkLog.add("S8 Classic: passive GATT, no outgoing LE")
+        LinkLog.add("S8 Classic v3: paced GATT, no outgoing LE")
         try {
             // L2CAP channels need Android 10; Android 8 and 9 link over GATT only (the PSM read answers empty).
             if (Build.VERSION.SDK_INT >= 29 && !noL2cap(ctx)) startL2cap()
@@ -351,6 +351,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         gattPipes.remove(device.address)?.close()
         val t = GattTransport(s, device, txChar!!)
         t.mtu = mtus[device.address] ?: 23
+        LinkLog.add("S8 v3: GATT start MTU " + t.mtu)
         val usingLe = device.address in leLinks
         pipeOnLe[device.address] = usingLe
         LinkLog.add(if (usingLe) "S8 Classic: GATT with LE present" else "S8 Classic: GATT without observed LE")

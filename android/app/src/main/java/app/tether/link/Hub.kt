@@ -305,7 +305,10 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             }
         }
         when (m.t) {
-            T.PING -> c.send(Message(T.PONG, JSONObject().put("ts", m.b.optLong("ts")), re = m.id))
+            T.PING -> {
+                val pong = Message(T.PONG, JSONObject().put("ts", m.b.optLong("ts")), re = m.id)
+                if (c.transport.label == "gatt") c.sendUrgent(pong) else c.send(pong)
+            }
             T.PONG -> Unit
             T.SYNC -> {
                 m.b.optJSONArray("codecs")?.let { a ->
@@ -492,7 +495,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         val sms = app.sms.since(smsSince)
         // Small pages on GATT even before a call: once a record starts, audio must wait for it to finish.
         val gatt = c.transport.label == "gatt"
-        val weight = if (gatt || audio.running) 1500 else PAGE_WEIGHT
+        val weight = if (gatt) 750 else if (audio.running) 1500 else PAGE_WEIGHT
         val smsPages = paginate(sms, weight) { 120 + it.body.length * 3 }
         smsPages.forEachIndexed { i, p ->
             c.send(Message(T.SMS_BATCH, JSONObject().put("items", JSONArray(p.map { it.json() })).put("more", i < smsPages.size - 1)), bulk = true)

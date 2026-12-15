@@ -162,9 +162,19 @@ class GattTransport internal constructor(
     }
 
     /** Runs on the connection writer. Hand control back only after this record, so it can pick urgent work next. */
-    override fun write(bytes: ByteArray) {
+    @Volatile private var sentParts = 0
+    @Volatile private var missing = 0
+    @Volatile private var congested = 0
+    fun stats() = "mtu=$mtu sent=$sentParts missedCallbacks=$missing congested=$congested"
+
+    override fun write(bytes: ByteArray) = writeRecord(bytes, false)
+    fun writeSync(bytes: ByteArray) = writeRecord(bytes, true)
+
+    private fun writeRecord(bytes: ByteArray, sync: Boolean) {
         if (isClosed) throw IOException("closed")
-        for (part in chunk(bytes, mtu)) {
+        for ((index, part) in chunk(bytes, if (sync) minOf(mtu, 185) else mtu).withIndex()) {
+            // Only bulk sync is paced. Never interleave encrypted record fragments.
+            if (sync && index > 0) Thread.sleep(4)
             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(notificationTimeoutMs)
             while (!startNotification(part)) {
                 if (System.nanoTime() >= deadline) throw IOException("GATT notification could not be queued")
@@ -176,9 +186,12 @@ class GattTransport internal constructor(
                 // Android took the chunk but never confirmed it: go on, as this pipe always did (ending the session for a lost
                 // callback costs a reconnect and a sync). A stack that is really stuck refuses the next chunk above.
                 Log.w(TAG, "gatt notify ack timeout")
+                missing++
                 missedCompletion()
                 continue
             }
+            sentParts++
+            if (status == BluetoothGatt.GATT_CONNECTION_CONGESTED) congested++
             if (status !in DELIVERED) throw IOException("GATT notification failed (status $status)")
         }
     }

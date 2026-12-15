@@ -15,6 +15,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GattWriteTest {
+    @Test fun syncLimitsChunksButNonBulkKeepsFullMtu() {
+        for (mtu in listOf(23, 100, 185, 517)) {
+            val chunks = mutableListOf<ByteArray>()
+            lateinit var pipe: GattTransport
+            pipe = GattTransport("test", { bytes ->
+                chunks.add(bytes)
+                pipe.notificationSent(GattCompat.SUCCESS)
+                GattCompat.SUCCESS
+            })
+            pipe.mtu = mtu
+            val record = ByteArray(505) { it.toByte() }
+            pipe.writeSync(record)
+            assertEquals(minOf(mtu - 3, 182), chunks.first().size)
+            assertArrayEquals(record, chunks.fold(byteArrayOf()) { a, b -> a + b })
+            chunks.clear()
+            pipe.write(record)
+            assertEquals(minOf(mtu - 3, 505), chunks.first().size)
+            assertArrayEquals(record, chunks.fold(byteArrayOf()) { a, b -> a + b })
+            pipe.close()
+        }
+    }
+
     @Test fun aRecordKeepsTheWriterUntilItsLastChunkCompletes() {
         val chunks = LinkedBlockingQueue<ByteArray>()
         val pipe = GattTransport("test", { bytes -> chunks.add(bytes); GattCompat.SUCCESS })

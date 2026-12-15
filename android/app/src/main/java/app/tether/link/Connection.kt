@@ -125,7 +125,12 @@ class Connection(val transport: Transport, private val keys: Keys, private val l
                 if (it.raw != null) { transport.write(it.raw.encoded()); continue }
                 if (it.audio && SystemClock.elapsedRealtime() - it.at > 60) { audioDelay.droppedLate(); continue }
                 val s = session ?: continue
-                transport.write(s.seal(it.channel, it.payload).encoded())
+                val encoded = s.seal(it.channel, it.payload).encoded()
+                if (it.bulk && transport is GattTransport) {
+                    transport.writeSync(encoded)
+                    // Let urgent events run between pages, without sleeping the audio writer.
+                    bulkPausedUntil = maxOf(bulkPausedUntil, SystemClock.elapsedRealtime() + 30L)
+                } else transport.write(encoded)
                 // Start the pause after the call state goes out, even if a slow record held up the ring.
                 if (it.pauseBulkAfter) bulkPausedUntil = SystemClock.elapsedRealtime() + CALL_SETUP_BULK_PAUSE_MS
                 if (it.audio) audioDelay.written((System.nanoTime() - it.atNs) / 1e6)
@@ -279,6 +284,7 @@ class Connection(val transport: Transport, private val keys: Keys, private val l
             Log.i(TAG, "link closed (${transport.label}): $reason")
             val lasted = if (upAt > 0) " after ${(SystemClock.elapsedRealtime() - upAt) / 1000} s" else ""
             val dmg = if (damage.dropped > 0 || damage.lost > 0) " (${damage.dropped} damaged records dropped, ${damage.lost} never arrived)" else ""
+            if (transport is GattTransport) LinkLog.add("S8 v3: ${transport.stats()} pending=${queue.size} urgent=${prio.size}")
             LinkLog.add("link down ($name, ${transport.label})$lasted: $reason$dmg")
             if (!wasUp) { transport.close(); return }
         }
