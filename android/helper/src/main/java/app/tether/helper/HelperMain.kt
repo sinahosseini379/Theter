@@ -229,6 +229,7 @@ object HelperMain {
             val ss = ServerSocket().apply { reuseAddress = true; bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 8) }
             ShellEnv.log("listening on 127.0.0.1:$port")
             // A helper that died mid-call would leave the phone muted for its next call: always start clean.
+            S8Receiver.recover()
             CallAudio.restoreLocalCallAudio()
             // Whether the codec can take the phone's mics out of calls (asks su once; never holds up the app's connect).
             Thread({ CallAudio.probeCodecMic() }, "codec-mic-probe").apply { isDaemon = true }.start()
@@ -453,7 +454,7 @@ object HelperMain {
                     // What the capture buffered while the inject side was still being refused is stale (and overran
                     // its buffer: a 55 ms standing backlog and a slow capture clock on the test line, 2026-11-25).
                     if (localMuted && !testLine && cap != null && inj == null && fwd?.on != true) {
-                        localNote += CallAudio.quietS8Output()
+                        localNote += if (S8Receiver.supported) S8Receiver.update(callActive) else CallAudio.quietS8Output()
                     }
                     cap?.drain(rate)
                     startStreams(rate, gen)
@@ -764,7 +765,8 @@ object HelperMain {
                             !testLine && running && callGen == gen && audioLock.tryLock()) {
                             try {
                                 if (running && callGen == gen && pathsOpen && localMuted && fwd?.on != true) {
-                                    CallAudio.quietS8Output(capture != null && inject == null, initial = false)
+                                    if (S8Receiver.supported) S8Receiver.update(callActive && capture != null && inject == null)
+                                    else CallAudio.quietS8Output(capture != null && inject == null, initial = false)
                                 }
                             } finally { audioLock.unlock() }
                         }
@@ -1173,6 +1175,7 @@ object HelperMain {
                     .apply { echo?.let { put("echo", it.json()) } }))
             }.onFailure { ShellEnv.log("call-end stats: ${CallAudio.describe(it)}") }
             running = false
+            S8Receiver.stop()
             callGen++
             checkGen++
             redirectGen++

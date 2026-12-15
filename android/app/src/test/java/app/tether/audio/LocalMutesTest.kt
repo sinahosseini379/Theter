@@ -1,6 +1,8 @@
 package app.tether.audio
 
 import app.tether.helper.CallAudio
+import app.tether.helper.S8Receiver
+import app.tether.helper.S8Receiver.Action
 import app.tether.helper.CallAudio.OutputAction
 import app.tether.helper.CallAudio.Silence
 import app.tether.helper.LocalMutes
@@ -13,6 +15,25 @@ import org.junit.Test
 
 /** Which of the phone's own mutes a bridged call uses (issue #2: a muted uplink on a Galaxy Z Fold 6). */
 class LocalMutesTest {
+    @Test fun connectOnlyDuringActiveBridge() {
+        assertEquals(Action.KEEP, S8Receiver.decide(false,false,false,false,false,true))
+        assertEquals(Action.CONNECT, S8Receiver.decide(false,false,true,false,false,true))
+    }
+    @Test fun doNotReplaceRealDevices() {
+        assertEquals(Action.KEEP, S8Receiver.decide(false,false,true,false,true,true))
+        assertEquals(Action.KEEP, S8Receiver.decide(false,false,true,true,false,true))
+    }
+    @Test fun waitForRouteAndAvoidReconnectLoop() {
+        assertEquals(Action.KEEP, S8Receiver.decide(true,true,true,false,false,false))
+        assertEquals(Action.RELEASE, S8Receiver.decide(true,true,true,false,false,true))
+        assertEquals(Action.KEEP, S8Receiver.decide(false,true,true,false,false,true))
+    }
+    @Test fun restoreOnEndOrHeadset() {
+        assertEquals(Action.RELEASE, S8Receiver.decide(true,true,false,false,true,true))
+        assertEquals(Action.RELEASE, S8Receiver.decide(true,true,true,true,true,true))
+        assertEquals(Action.KEEP, S8Receiver.decide(true,true,true,false,true,true))
+    }
+
     @Test fun receiverRearmsAfterTelecomRaisesVolume() {
         assertEquals(OutputAction.MUTE, CallAudio.outputAction(true, false, false))
         assertEquals(OutputAction.KEEP, CallAudio.outputAction(true, true, true))

@@ -1678,6 +1678,8 @@ class Hub(private val app: TetherApp) : ConnectionListener {
          * level set at the call's start did not always hold. The far end heard itself through the open microphone.
          */
         private fun quietLocalEarpiece(on: Boolean) {
+            // Different outputs have independent volume indices. Never move a saved level across them.
+            if (on && android.os.Build.MODEL == "SM-G950F" && android.os.Build.VERSION.SDK_INT == 36) return
             try {
                 val s = android.media.AudioManager.STREAM_VOICE_CALL
                 if (on) {
