@@ -45,7 +45,7 @@ class LinkService : Service() {
         registerReceiver(btReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
         LinkLog.init(this)
         LinkLog.add("S8 v9: service started")
-        pan = PanTcp(app.hub).also { it.start() }
+        pan = PanTcp(app).also { it.start() }
         registerReceiver(aclReceiver, IntentFilter().apply {
             addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED)

@@ -15,6 +15,7 @@ import app.tether.R
 import app.tether.adb.Adb
 import app.tether.helper.MicPath
 import app.tether.link.Hub
+import app.tether.link.PanTcp
 import app.tether.screens.PhoneFixture.app
 import app.tether.screens.Screens.alert
 import app.tether.screens.Screens.byDesc
@@ -154,10 +155,21 @@ class PhoneMainScreenTest {
     @Test fun pairShowsTheCodeWithItsTimeAndTheOldAppForm() {
         val pair = PhoneFixture.open(PairActivity::class.java).get()
         assertTrue("a QR code", Screens.all(Screens.root(pair)).filterIsInstance<ImageView>().any { it.isShown && it.drawable != null })
-        assertTrue(texts(pair).toString(), has(pair, s(R.string.ui_pair_scan_sub)))
+        assertTrue(texts(pair).toString(), has(pair, s(R.string.s8_scan_link)))
         assertTrue(texts(pair).toString(), has(pair, s(R.string.ui_pair_old_app)))
         tap(pair, s(R.string.ui_pair_old_app))
         assertTrue(texts(pair).toString(), has(pair, s(R.string.pair_hint_old)) && has(pair, s(R.string.pair_new_code)))
+    }
+
+    @Test fun sharedWifiDefaultsOffAndCanBeDisabledAgain() {
+        val pair = PhoneFixture.open(PairActivity::class.java).get()
+        val wifi = Screens.all(Screens.root(pair)).filterIsInstance<Switch>()
+            .single { it.contentDescription == s(R.string.s8_shared_wifi) }
+        assertFalse(wifi.isChecked)
+        wifi.performClick()
+        assertTrue(app.prefs.getBoolean(PanTcp.PREF_WIFI, false))
+        wifi.performClick()
+        assertFalse(app.prefs.getBoolean(PanTcp.PREF_WIFI, true))
     }
 
     @Test fun aPairedClientIsListedAndCanBeUnpaired() {

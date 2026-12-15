@@ -185,7 +185,7 @@ public final class TetherLink: NSObject {
             self.log("pairing with \(code.deviceName)")
             if self.networkOnly {
                 guard !code.lan.isEmpty else {
-                    self.delegate?.link(self, didFail: "Enable Android tethering and scan the V9 network QR.")
+                    self.delegate?.link(self, didFail: "Enable Shared Wi-Fi or tethering on Android and scan the TCP QR.")
                     return
                 }
                 self.retryItem?.cancel()

@@ -1,13 +1,26 @@
 package app.tether.link
 
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import app.tether.TetherApp
 import java.net.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Only downstream PAN and hotspot addresses, never wildcard, upstream Wi-Fi or cellular. */
-internal class PanTcp(private val hub: Hub) {
+/** Pairing and control only. ShareProxy stays restricted to tethered clients. */
+internal class PanTcp(private val app: TetherApp) {
+    internal data class Endpoint(val iface: String, val ip: Inet4Address, val prefix: Int, val network: Long? = null)
+
     companion object {
         const val PORT = 41783
+        const val PREF_WIFI = "s8_shared_wifi"
+
+        fun wifiEndpoint(enabled: Boolean, wifi: Boolean, vpn: Boolean, cellular: Boolean,
+                         iface: String?, address: InetAddress, prefix: Int, network: Long): Endpoint? {
+            if (!enabled || !wifi || vpn || cellular || iface.isNullOrBlank()) return null
+            if (address !is Inet4Address || !address.isSiteLocalAddress || prefix !in 8..30) return null
+            return Endpoint(iface, address, prefix, network)
+        }
         fun sameSubnet(local: Inet4Address, other: InetAddress, prefix: Int): Boolean {
             if (other !is Inet4Address || !other.isSiteLocalAddress || prefix !in 8..30) return false
             val mask = -1 shl (32-prefix)
@@ -15,8 +28,26 @@ internal class PanTcp(private val hub: Hub) {
             return ((int(local) xor int(other)) and mask) == 0
         }
     }
+    @Suppress("DEPRECATION")
+    private fun wifiEndpoints(): List<Endpoint> {
+        val enabled = app.prefs.getBoolean(PREF_WIFI, false)
+        if (!enabled) return emptyList()
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        // Wi-Fi can be local-only while mobile data is the default network.
+        return cm.allNetworks.flatMap { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@flatMap emptyList()
+            val link = cm.getLinkProperties(network) ?: return@flatMap emptyList()
+            link.linkAddresses.mapNotNull { address ->
+                wifiEndpoint(enabled, caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+                    link.interfaceName, address.address, address.prefixLength, network.networkHandle)
+            }
+        }
+    }
+
     private val active = AtomicBoolean()
-    private val listeners = ConcurrentHashMap<String,ServerSocket>()
+    private val listeners = ConcurrentHashMap<Endpoint, ServerSocket>()
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
     @Volatile var hosts = ""; private set
     fun start() {
@@ -30,37 +61,42 @@ internal class PanTcp(private val hub: Hub) {
     }
     @Synchronized private fun refresh() {
         if (!active.get()) return
-        val endpoints = hub.share.tetherAddresses().filter { (name,_) ->
-            name.matches(Regex("(bt-pan|bnep|swlan|softap|ap_br_\\w+|ap)\\d*"))
-        }.sortedBy { if (it.first.startsWith("bt") || it.first.startsWith("bnep")) 1 else 0 }
-        val wanted = endpoints.map { it.second }.toSet()
-        listeners.keys.filter { it !in wanted }.forEach { remove(it) }
-        for ((iface,host) in endpoints) {
-            if (listeners[host]?.isClosed == false) continue
-            val ip = InetAddress.getByName(host) as? Inet4Address ?: continue
-            if (!ip.isSiteLocalAddress) continue
-            val prefix = NetworkInterface.getByName(iface)?.interfaceAddresses?.firstOrNull { it.address == ip }?.networkPrefixLength?.toInt() ?: continue
-            if (prefix !in 8..30) continue
+        val tethered = app.hub.share.tetherAddresses().mapNotNull { (iface, host) ->
+            if (!iface.matches(Regex("(bt-pan|bnep|swlan|softap|ap_br_\\w+|ap)\\d*"))) return@mapNotNull null
+            val ip = InetAddress.getByName(host) as? Inet4Address ?: return@mapNotNull null
+            val prefix = runCatching { NetworkInterface.getByName(iface)?.interfaceAddresses
+                ?.firstOrNull { it.address == ip }?.networkPrefixLength?.toInt() }.getOrNull()
+                ?: return@mapNotNull null
+            if (!ip.isSiteLocalAddress || prefix !in 8..30) return@mapNotNull null
+            Endpoint(iface, ip, prefix)
+        }.sortedBy { it.iface.startsWith("bt") || it.iface.startsWith("bnep") }
+        val wifi = runCatching { wifiEndpoints() }.getOrDefault(emptyList())
+        val endpoints = (wifi + tethered).distinctBy { it.ip }.take(3)
+        // Rebind even when a new router assigns the same IP with a different subnet.
+        listeners.keys.filter { it !in endpoints }.forEach { remove(it) }
+        for (endpoint in endpoints) {
+            if (listeners[endpoint]?.isClosed == false) continue
+            val (iface, ip, prefix) = endpoint
             val server = ServerSocket()
             try {
                 server.reuseAddress = true
                 server.bind(InetSocketAddress(ip, PORT), 4)
             } catch (e: Exception) { server.close(); LinkLog.add("S8 v9: bind failed on " + iface); continue }
-            listeners[host] = server
+            listeners[endpoint] = server
             LinkLog.add("S8 v9: TCP listening on " + iface)
             Thread({
                 try {
                     while (active.get() && !server.isClosed) {
                         val socket = server.accept()
                         synchronized(this) {
-                            if (!active.get() || listeners[host] !== server || sockets.size >= 6 || !sameSubnet(ip, socket.inetAddress, prefix)) {
+                            if (!active.get() || listeners[endpoint] !== server || sockets.size >= 6 || !sameSubnet(ip, socket.inetAddress, prefix)) {
                                 socket.close()
                             } else {
                                 sockets.add(socket)
                                 runCatching {
                                     socket.tcpNoDelay = true
                                     socket.keepAlive = true
-                                    hub.onTransport(PanTransport(socket) { sockets.remove(socket) })
+                                    app.hub.onTransport(PanTransport(socket) { sockets.remove(socket) })
                                 }.onFailure { sockets.remove(socket); socket.close() }
                             }
                         }
@@ -68,11 +104,11 @@ internal class PanTcp(private val hub: Hub) {
                 } catch (_: java.io.IOException) { } finally { runCatching { server.close() } }
             }, "pan-accept").apply { isDaemon = true; start() }
         }
-        hosts = endpoints.map { it.second }.distinct().filter { listeners[it]?.isClosed == false }.take(3).joinToString(",")
+        hosts = endpoints.filter { listeners[it]?.isClosed == false }.joinToString(",") { it.ip.hostAddress!! }
     }
-    private fun remove(host: String) {
-        listeners.remove(host)?.let { runCatching { it.close() } }
-        sockets.filter { it.localAddress.hostAddress == host }.forEach { runCatching { it.close() } }
+    private fun remove(endpoint: Endpoint) {
+        listeners.remove(endpoint)?.let { runCatching { it.close() } }
+        sockets.filter { it.localAddress == endpoint.ip }.forEach { runCatching { it.close() } }
     }
     @Synchronized fun stop() {
         active.set(false)

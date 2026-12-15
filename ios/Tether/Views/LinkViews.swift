@@ -21,7 +21,7 @@ struct LinkView: View {
                 Section("S8 • TCP / UDP") {
                     Button { scanning = true } label: { Label("اسکن کد اتصال S8", systemImage: "qrcode.viewfinder") }
                     if !model.linkState.isConnected {
-                        Text("به تترینگ بلوتوث یا هات‌اسپات S8 وصل شو. وقتی آدرس V9 TCP روی سامسونگ ظاهر شد، کد را اسکن کن.")
+                        Text("هر دو گوشی را به یک وای‌فای وصل کن و «وای‌فای مشترک» را در صفحهٔ جفت‌سازی سامسونگ روشن کن، یا از هات‌اسپات یا تترینگ بلوتوث استفاده کن. وقتی آدرس TCP ظاهر شد، کد را اسکن کن.")
                             .font(.footnote)
                     }
                 }

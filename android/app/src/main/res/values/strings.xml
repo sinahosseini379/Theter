@@ -350,4 +350,8 @@
     <string name="fix_not_for">This phone\'s audio configuration has no route for your iPhone\'s voice into calls, and its audio files are not the kind Tether can change: %1$s</string>
     <string name="fix_no_root">This phone\'s audio configuration has no route for your iPhone\'s voice into calls: the other side hears this phone\'s own microphone. Rooted with Magisk (Shell allowed), Tether can add the route.</string>
     <string name="fix_no_magisk">This phone\'s audio configuration has no route for your iPhone\'s voice into calls. Tether can add one only with Magisk.</string>
+    <string name="s8_shared_wifi">Shared Wi-Fi</string>
+    <string name="s8_shared_wifi_hint">Use the same trusted Wi-Fi on both phones. This stays on across networks. Turn it off on public Wi-Fi.</string>
+    <string name="s8_wait_tcp">Waiting for a private address. Use shared Wi-Fi, hotspot or Bluetooth tethering.</string>
+    <string name="s8_scan_link">Once TCP appears, scan in Link on iPhone and allow Local Network access.</string>
 </resources>

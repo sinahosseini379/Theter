@@ -9,6 +9,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import app.tether.R
 import app.tether.link.LinkService
+import app.tether.link.PanTcp
 import app.tether.core.PairingCode
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -69,6 +70,11 @@ class PairActivity : Screen() {
 
         topBar(getString(R.string.ui_pair_title), true)
         val remaining = (qrUntil - System.currentTimeMillis()) / 1000
+        val wifiLabel = getString(R.string.s8_shared_wifi)
+        row(card(), null, Tone.NEUTRAL, wifiLabel, getString(R.string.s8_shared_wifi_hint),
+            end = toggle(app.prefs.getBoolean(PanTcp.PREF_WIFI, false), wifiLabel) { enabled ->
+                app.prefs.edit().putBoolean(PanTcp.PREF_WIFI, enabled).apply()
+            })
         val codeCard = card()
         codeCard.gravity = Gravity.CENTER_HORIZONTAL
         if (qrUntil > 0 && remaining > 0 && app.keys.currentToken() != null) {
@@ -76,9 +82,11 @@ class PairActivity : Screen() {
                 setImageBitmap(qrBitmap); adjustViewBounds = true
                 contentDescription = getString(R.string.ui_pair_scan)
             }, LinearLayout.LayoutParams(dp(232), dp(232)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(8); bottomMargin = dp(16) })
-            codeCard.addView(centered(muted(if (hosts.isBlank()) "V9 • Enable Bluetooth tethering or Wi-Fi hotspot" else "V9 TCP • $hosts")))
+            if (!qrLegacy) {
+                codeCard.addView(centered(muted(if (hosts.isBlank()) getString(R.string.s8_wait_tcp) else "TCP • $hosts")))
+            }
             codeCard.addView(centered(text(getString(R.string.ui_pair_scan), 16f, medium = true)))
-            codeCard.addView(centered(muted(getString(if (qrLegacy) R.string.pair_hint_old else R.string.ui_pair_scan_sub))),
+            codeCard.addView(centered(muted(getString(if (qrLegacy) R.string.pair_hint_old else R.string.s8_scan_link))),
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             chips(codeCard, chip(getString(R.string.ui_expires_in, remaining / 60, remaining % 60), R.drawable.ic_ui_schedule) {})
             (codeCard.getChildAt(codeCard.childCount - 1).layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL
