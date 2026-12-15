@@ -172,7 +172,7 @@ public final class PlayoutBuffer: @unchecked Sendable {
     /// `concealed`: decoder concealment standing in for a lost frame (fills its place, is no arrival).
     public func push(_ pcm: [Int16], at: UInt64 = DispatchTime.now().uptimeNanoseconds, missing: Int = 0, concealed: Bool = false) {
         if concealed { expectedSamples += pcm.count; concealedFrames += 1 } else { noteArrival(samples: pcm.count, missing: missing, at: at) }
-        let f = pcm.map { Float($0) / 32768 }
+        var f = pcm.map { Float($0) / 32768 }
         let energy = f.reduce(Float(0)) { $0 + $1 * $1 } / Float(max(1, f.count))
         noiseFloor = energy < noiseFloor ? max(energy, 1e-10) : noiseFloor * 1.01   // falls at once, rises ~2 dB/s
         let quiet = energy < 1e-3 && (energy < 1e-5 || energy < noiseFloor * 6)
@@ -184,10 +184,14 @@ public final class PlayoutBuffer: @unchecked Sendable {
         // written longer by repeating its end (else the buffer would run dry every few seconds; without drift a gap
         // refills it by itself, and filling up to a target that one freak stall raised would only add delay). Each splice
         // bends the queue's end toward what followed in the frame, so the next audio joins on without a click.
-        var n = f.count
         let before = ring.available
+        let safe = burstMode && !concealed ? max(tgt, reserve(at)) : tgt
+        if burstMode && !quiet && isPrimed && !concealed {
+            f = catchUp(f, excess: before - max(tgt, safe - rate / 30))
+        }
+        var n = f.count
         var add = 0
-        let want = tgt + f.count
+        let want = safe + f.count
         let splice = min(f.count, rate / 500)   // 2 ms
         if quiet && before + n > want + minTarget / 3 { n -= min(before + n - want, burstMode && before < tgt + rate / 10 ? min(n, rate / 250) : n) }
         else if quiet && isPrimed && driftPpm < -Self.slowClockPpm && before + n + minTarget / 3 < want { add = max(0, min(want - before - n, f.count - splice)) }
@@ -208,7 +212,7 @@ public final class PlayoutBuffer: @unchecked Sendable {
         // audio. Below it nothing is cut from speech: the listener already waited through the stall, and every word
         // still comes, a little late; the delay goes again in the next pauses (quiet frames written short, above).
         var cut = 0
-        let ceiling = burstMode ? max(tgt + rate / 4, rate * 2 / 5) : max(tgt + maxTarget, maxBacklog)
+        let ceiling = burstMode ? max(tgt + rate / 3, rate / 2) : max(tgt + maxTarget, maxBacklog)
         if live > ceiling { cut = live - ceiling; ring.skip(cut); skip += cut; live = ceiling }
         lock.lock()
         if !primed && live >= tgt { primed = true }
@@ -216,6 +220,71 @@ public final class PlayoutBuffer: @unchecked Sendable {
         speechTrimmed += cut
         inserted += add
         lock.unlock()
+    }
+
+    /// Recover from a late burst without losing an entire word. Cross-fade at a
+    /// matching waveform (one short pitch period apart). Skip noisy consonants.
+    /// Runs on the producer, never on the render thread.
+    private var recoveryCredit = 0
+    // A single late packet should not raise latency for seconds. Protect more
+    // audio only when large gaps recur close together.
+    private var lastLargeGap: UInt64 = 0
+    private var burstLast: UInt64 = 0
+    private var burstPeak = 0
+    private var burstHold = 0
+    private func reserve(_ at: UInt64) -> Int {
+        defer { burstLast = at }
+        if burstLast != 0 && at > burstLast {
+            let millis = Int((at - burstLast) / 1_000_000)
+            let gap = min(300, millis) * rate / 1000
+            let repeated = lastLargeGap != 0 && at > lastLargeGap && at - lastLargeGap < 2_500_000_000
+            if millis >= 125 { lastLargeGap = at }
+            if repeated && millis >= 125 && millis < 2000 && gap >= burstPeak {
+                burstPeak = gap
+                burstHold = 108
+            } else if burstHold > 0 { burstHold -= 1 }
+            else { burstPeak = max(0, burstPeak - rate / 500) }
+        }
+        return burstPeak
+    }
+    public private(set) var compressedSamples = 0
+    private func catchUp(_ input: [Float], excess: Int) -> [Float] {
+        let ms = rate / 1000
+        guard ms >= 8, input.count >= 20 * ms, excess > 45 * ms else {
+            recoveryCredit = 0
+            return input
+        }
+        let budget = excess > 145 * ms ? 10 : 6
+        recoveryCredit = min(12 * ms, recoveryCredit + input.count * budget / 100)
+        let width = 6 * ms
+        let lagMax = min(11 * ms, recoveryCredit)
+        guard lagMax >= 3 * ms else { return input }
+        var best = 0, pos = 0
+        var score: Float = 0.80
+        for start in [ms, 3 * ms] {
+            for lag in (5 * ms / 2)...lagMax {
+                var cross: Float = 0, power: Float = 0
+                for j in start..<(start + width) {
+                    let x = input[j], y = input[j + lag]
+                    cross += x * y
+                    power += x * x + y * y
+                }
+                if power > 1e-6 && 2 * cross > score * power {
+                    score = 2 * cross / power
+                    best = lag; pos = start
+                }
+            }
+        }
+        guard best > 0 else { return input }
+        var output = input
+        for i in pos..<(pos + width) {
+            let g = Float(i - pos + 1) / Float(width + 1)
+            output[i] = input[i] * (1 - g) + input[i + best] * g
+        }
+        output.removeSubrange((pos + width)..<(pos + width + best))
+        recoveryCredit -= best
+        compressedSamples += best
+        return output
     }
 
     /// Real-time thread: fills `out`, returns how many samples were real audio.
@@ -438,5 +507,5 @@ public final class PlayoutBuffer: @unchecked Sendable {
     public var buffered: Int { ring.available }
 
     /// Drops the queued audio and starts the arrival statistics again (audio queue; e.g. after an interruption).
-    public func reset() { ring.clear(); lock.lock(); primed = false; concealRun = 0; fadeIn = true; lock.unlock(); restartArrivals() }
+    public func reset() { lastLargeGap = 0; burstLast = 0; burstPeak = 0; burstHold = 0; recoveryCredit = 0; ring.clear(); lock.lock(); primed = false; concealRun = 0; fadeIn = true; lock.unlock(); restartArrivals() }
 }
