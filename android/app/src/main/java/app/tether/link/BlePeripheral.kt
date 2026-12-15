@@ -77,7 +77,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
     @Synchronized fun start() {
         if (running || !enabled) return
         running = true
-        LinkLog.add("S8 Classic v3: paced GATT, no outgoing LE")
+        LinkLog.add("S8 Classic v4: confirmed GATT TX, no outgoing LE")
         try {
             // L2CAP channels need Android 10; Android 8 and 9 link over GATT only (the PSM read answers empty).
             if (Build.VERSION.SDK_INT >= 29 && !noL2cap(ctx)) startL2cap()
@@ -168,7 +168,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         service.addCharacteristic(BluetoothGattCharacteristic(RX_CHAR,
             BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE or BluetoothGattCharacteristic.PROPERTY_WRITE,
             LinkSecurity.CHAR_WRITE))
-        val tx = BluetoothGattCharacteristic(TX_CHAR, BluetoothGattCharacteristic.PROPERTY_NOTIFY, LinkSecurity.CHAR_READ)
+        val tx = BluetoothGattCharacteristic(TX_CHAR, BluetoothGattCharacteristic.PROPERTY_INDICATE, LinkSecurity.CHAR_READ)
         tx.addDescriptor(BluetoothGattDescriptor(CCCD, LinkSecurity.DESC_READ_WRITE))
         service.addCharacteristic(tx)
         txChar = tx
@@ -351,7 +351,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         gattPipes.remove(device.address)?.close()
         val t = GattTransport(s, device, txChar!!)
         t.mtu = mtus[device.address] ?: 23
-        LinkLog.add("S8 v3: GATT start MTU " + t.mtu)
+        LinkLog.add("S8 v4: GATT start MTU " + t.mtu)
         val usingLe = device.address in leLinks
         pipeOnLe[device.address] = usingLe
         LinkLog.add(if (usingLe) "S8 Classic: GATT with LE present" else "S8 Classic: GATT without observed LE")
@@ -425,7 +425,14 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
                 devices[device.address] = device
                 Log.i(TAG, "wake notifications ${if (on) "on" else "off"} for ${device.address}")
             } else if (descriptor.uuid == CCCD && descriptor.characteristic.uuid == TX_CHAR) {
-                val on = value != null && value.isNotEmpty() && value[0].toInt() and 1 == 1
+                // Only the TX data path uses indications. Wake remains notify-only.
+                val on = GattCompat.indicationsEnabled(value)
+                if (!on && value?.firstOrNull()?.toInt() == 1) {
+                    LinkLog.add("S8 v4: TX notify-only request, refresh iPhone GATT cache")
+                    if (responseNeeded) s.sendResponse(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, 0, null)
+                    return
+                }
+                if (on) LinkLog.add("S8 v4: TX indications enabled")
                 // A (re)subscription always starts a fresh pipe: the central is setting up a new session.
                 if (on) { txSubscribers.add(device.address); openPipe(s, device) }
                 else { txSubscribers.remove(device.address); gattPipes.remove(device.address)?.close() }

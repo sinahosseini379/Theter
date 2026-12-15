@@ -11,16 +11,19 @@ object GattCompat {
     const val SUCCESS = 0
     const val FAILED = 3
 
+    fun indicationsEnabled(value: ByteArray?): Boolean =
+        value != null && value.size == 2 && value[0].toInt() == 2 && value[1].toInt() == 0
+
     /** Sends [value] as a notification; returns [SUCCESS] or a failure code, like the Android 13 overload. */
     @SuppressLint("MissingPermission")
-    fun notify(server: BluetoothGattServer, device: BluetoothDevice, c: BluetoothGattCharacteristic, value: ByteArray): Int {
-        if (Build.VERSION.SDK_INT >= 33) return server.notifyCharacteristicChanged(device, c, false, value)
+    fun notify(server: BluetoothGattServer, device: BluetoothDevice, c: BluetoothGattCharacteristic, value: ByteArray, confirm: Boolean = false): Int {
+        if (Build.VERSION.SDK_INT >= 33) return server.notifyCharacteristicChanged(device, c, confirm, value)
         // Below 13 the value travels in the characteristic itself: set and send under one lock.
         return synchronized(c) {
             @Suppress("DEPRECATION")
             c.value = value
             @Suppress("DEPRECATION")
-            if (server.notifyCharacteristicChanged(device, c, false)) SUCCESS else FAILED
+            if (server.notifyCharacteristicChanged(device, c, confirm)) SUCCESS else FAILED
         }
     }
 }

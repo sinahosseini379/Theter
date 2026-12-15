@@ -15,6 +15,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GattWriteTest {
+    @Test fun indicationDescriptorIsSeparateFromWakeNotifications() {
+        assertTrue(GattCompat.indicationsEnabled(byteArrayOf(2, 0)))
+        for (v in listOf(null, byteArrayOf(), byteArrayOf(2), byteArrayOf(1, 0), byteArrayOf(0, 0), byteArrayOf(2, 1)))
+            assertFalse(GattCompat.indicationsEnabled(v))
+    }
+
+    @Test fun confirmedPipeStopsBeforeSendingNextFragmentOnTimeout() {
+        val attempts = AtomicInteger()
+        val pipe = GattTransport("test", { attempts.incrementAndGet(); GattCompat.SUCCESS },
+            notificationTimeoutMs = 25, confirmed = true)
+        assertThrows(IOException::class.java) { pipe.write(ByteArray(50)) }
+        assertEquals(1, attempts.get())
+        pipe.close()
+    }
+
+    @Test fun indicationRequiresSuccessForEachPiece() {
+        lateinit var pipe: GattTransport
+        var n = 0
+        pipe = GattTransport("test", {
+            pipe.notificationSent(if (++n == 1) GattCompat.SUCCESS else 129)
+            GattCompat.SUCCESS
+        }, confirmed = true)
+        assertThrows(IOException::class.java) { pipe.write(ByteArray(60)) }
+        assertEquals(2, n)
+        pipe.close()
+    }
+
     @Test fun syncLimitsChunksButNonBulkKeepsFullMtu() {
         for (mtu in listOf(23, 100, 185, 517)) {
             val chunks = mutableListOf<ByteArray>()

@@ -84,9 +84,10 @@ class GattTransport internal constructor(
     override val address: String,
     private val notify: (ByteArray) -> Int,
     private val notificationTimeoutMs: Long = 2_000,
+    private val confirmed: Boolean = false,
 ) : Transport {
     constructor(server: BluetoothGattServer, device: BluetoothDevice, tx: BluetoothGattCharacteristic) :
-        this(device.address, { bytes -> GattCompat.notify(server, device, tx, bytes) })
+        this(device.address, { bytes -> GattCompat.notify(server, device, tx, bytes, confirm = true) }, confirmed = true)
 
     override val label = "gatt"
     @Volatile var mtu = 23
@@ -187,11 +188,13 @@ class GattTransport internal constructor(
                 // callback costs a reconnect and a sync). A stack that is really stuck refuses the next chunk above.
                 Log.w(TAG, "gatt notify ack timeout")
                 missing++
+                if (confirmed) throw IOException("GATT indication confirmation timed out")
                 missedCompletion()
                 continue
             }
             sentParts++
             if (status == BluetoothGatt.GATT_CONNECTION_CONGESTED) congested++
+            if (confirmed && status != GattCompat.SUCCESS) throw IOException("GATT indication failed (status $status)")
             if (status !in DELIVERED) throw IOException("GATT notification failed (status $status)")
         }
     }

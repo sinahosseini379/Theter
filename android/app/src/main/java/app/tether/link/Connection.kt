@@ -44,6 +44,7 @@ class Connection(val transport: Transport, private val keys: Keys, private val l
     private val queue = LinkedBlockingDeque<Item>()
     private val prio = LinkedBlockingDeque<Item>()
     private var bulkPausedUntil = 0L
+    @Volatile private var lastGATTFrameAt = -1L
     @Volatile var lastRx = SystemClock.elapsedRealtime(); private set
     /** When the hub last woke this client for being silent (see LinkPolicy.idle); 0: never. */
     @Volatile var wokeAt = 0L
@@ -104,6 +105,7 @@ class Connection(val transport: Transport, private val keys: Keys, private val l
     /** Audio is dropped when the link is backed up (> 60 ms old at send time). */
     fun sendAudio(frame: ByteArray) {
         if (state != State.UP) return
+        if (transport is GattTransport) lastGATTFrameAt = SystemClock.elapsedRealtime()
         // Never let audio pile up: drop the oldest audio frame (it is the stalest), never a call event or record.
         if (prio.size > 25) prio.firstOrNull { it.audio }?.let { if (prio.remove(it)) audioDelay.droppedOverflow() }
         prio.put(Item(Proto.CH_AUDIO, frame, true))
@@ -114,7 +116,9 @@ class Connection(val transport: Transport, private val keys: Keys, private val l
     private fun nextItem(): Item? {
         prio.poll()?.let { return it }
         val next = queue.peek()
-        if (next != null && (!next.bulk || SystemClock.elapsedRealtime() >= bulkPausedUntil)) return queue.poll()
+        val now = SystemClock.elapsedRealtime()
+        val last = lastGATTFrameAt
+        if (next != null && (!next.bulk || (now >= bulkPausedUntil && (last < 0 || now - last >= 350L)))) return queue.poll()
         return prio.poll(20, TimeUnit.MILLISECONDS)
     }
 
@@ -284,7 +288,7 @@ class Connection(val transport: Transport, private val keys: Keys, private val l
             Log.i(TAG, "link closed (${transport.label}): $reason")
             val lasted = if (upAt > 0) " after ${(SystemClock.elapsedRealtime() - upAt) / 1000} s" else ""
             val dmg = if (damage.dropped > 0 || damage.lost > 0) " (${damage.dropped} damaged records dropped, ${damage.lost} never arrived)" else ""
-            if (transport is GattTransport) LinkLog.add("S8 v3: ${transport.stats()} pending=${queue.size} urgent=${prio.size}")
+            if (transport is GattTransport) LinkLog.add("S8 v4: ${transport.stats()} pending=${queue.size} urgent=${prio.size}")
             LinkLog.add("link down ($name, ${transport.label})$lasted: $reason$dmg")
             if (!wasUp) { transport.close(); return }
         }
