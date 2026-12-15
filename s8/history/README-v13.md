@@ -1,0 +1,8 @@
+# Tether S8 V13 for iPhone
+Use the installed V12 Android build. Re-sign the iOS 17+ IPA with the same identity and bundle identifier used for V10. The upstream iOS project uses Perception. The IPA uses the included Observation adaptation. To reproduce it on a Mac with Xcode 27.2, place ios under work/tether and native.py, ios7.sh and package13.py under work. Run bash ios7.sh then python3 package13.py from work. No signing material is included.
+
+## Playout
+The audio producer protects additional queued audio during repeated arrival gaps of at least 125 ms within 2.5 seconds. After a burst it can shorten voiced frames with a correlation-selected crossfade to reduce accumulated delay. Forced cuts remain possible above 500–513 ms. This can trade latency for fewer cuts and cannot recover speech lost upstream. The iPhone Link log now includes v13 catch-up in milliseconds. Phone mic and routing behavior remain as in V12. Avoid sensitive calls until the output is verified.
+
+## Reproduce the simulations
+Place ios under tether and run bash sim13/run.sh or bash irregular/run.sh with Playout10.swift alongside the test directories. The two tables in each results file compare the V10 and V13 algorithms using synthetic periodic tones and silence for one minute. Columns show the simulated gap in ms, burst mode, mean depth in ms, concealment in ms, underruns, and ms removed by the backlog ceiling. The ceiling metric can include silence. These are artificial timing scenarios, not measurements of audible call quality. validate13/main.swift checks finite output at four rates with resets. No physical iPhone call has been tested on this build.

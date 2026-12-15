@@ -32,3 +32,22 @@ ios/Config/Local.xcconfig
 tools/local.env
 
 tools/private-patterns.txt
+
+# S8 builds and disposable test data
+/outputs/
+/s8/arm/
+/s8/xcache/
+/s8/xhome/
+/s8/assetout/
+/s8/assets.plist
+/s8/*/sim
+/s8/test9/qr.txt
+/s8/test9/client
+/s8/test9/Util.swift
+/s8/test9/LanVoice.swift
+*.class
+*.ipa
+*.jks
+*.keystore
+*.mobileprovision
+*.p12
