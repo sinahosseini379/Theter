@@ -198,8 +198,6 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         app.sims.watch { if (radioPushPending.compareAndSet(false, true)) work.schedule({ radioPushPending.set(false); runCatching { pushStatus() } }, 2, TimeUnit.SECONDS) }
         work.scheduleWithFixedDelay({ runCatching { pushStatus(); watchdog() }.onFailure { Log.e(TAG, "watchdog", it) } }, 60, 60, TimeUnit.SECONDS)
         work.scheduleWithFixedDelay({ runCatching { stallCheck() } }, 5, 5, TimeUnit.SECONDS)
-        work.scheduleWithFixedDelay({ runCatching { lePulse() } }, LinkPolicy.PULSE_EVERY_S, LinkPolicy.PULSE_EVERY_S, TimeUnit.SECONDS)
-        pulseBurst()   // a restart drops the iPhone's session like an app close does
         audioCtl.scheduleWithFixedDelay({ runCatching { audio.reconcile() }.onFailure { Log.e(TAG, "audio reconcile", it) } }, 1, 1, TimeUnit.SECONDS)
         audioCtl.execute { keepHelperWarm() }
         audioCtl.execute { runCatching { audio.restoreVolume() } }
@@ -270,44 +268,17 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         LinkLog.add("link up (${c.name}, ${c.transport.label}) from ${LinkLog.short(c.transport.address)}")
         refresh()
         c.send(Message(T.CALL_LIST, JSONObject().put("calls", JSONArray(CallRegistry.list().map { callJson(it, c) }))))
-        // A client paired just now has no kind yet (iPhone or Android phone): it says so in its first sync.
-        if (newlyPaired) kindPending.add(c) else holdLeFor(c)
         ext(c)
-        // The reconnected owner of a call keeps its fast link from the start (no "balanced" before audio control re-picks it).
-        LinkService.running?.peripheral?.tune(c.transport.address, high = audio.target === c || audio.announcedOwner() === c)
         audioCtl.execute { audio.reconcile() }
         bg { pushStatus() }
     }
 
-    /** Connections paired in this session whose kind is not known until their first sync. */
-    private val kindPending = java.util.concurrent.ConcurrentHashMap.newKeySet<Connection>()
-
-    /**
-     * Remember where the iPhone is (LE pulses while it is away), and hold LE during the session (BlePeripheral.holdLe).
-     * Only for an iPhone: an Android client keeps its own connection and is not reachable by a pulse, and its address
-     * must never replace the iPhone's.
-     */
-    private fun holdLeFor(c: Connection) {
-        if (TestGuards.holdsLe(c.transport.label, c.kind, android.bluetooth.BluetoothAdapter.checkBluetoothAddress(c.transport.address))) {
-            app.prefs.edit().putString("central_bt_address", c.transport.address).apply()
-            LinkService.running?.peripheral?.holdLe(c.transport.address)
-        }
-    }
-
     override fun onClosed(c: Connection) {
-        kindPending.remove(c)
         extLinks.remove(c)?.let(extensions::linkDown)
         lastClientSeen = SystemClock.elapsedRealtime()
         if (conns.remove(c)) {
             if (conns.none { it.isUp }) LinkService.running?.peripheral?.setLinked(false)
-            // A reconnect replaces a link from the same address: its tuning belongs to the new link now.
             if (conns.none { it.transport.address == c.transport.address }) {
-                LinkService.running?.peripheral?.untune(c.transport.address)
-                LinkService.running?.peripheral?.releaseLe(c.transport.address)   // a held link blocks the app's next connect
-                // Android keeps the released LE link ~4 s; an app reopened in that window attaches its connect to it and
-                // iOS never completes it once the link goes. Pulses soon after the linger complete such a stuck connect
-                // (then the regular 30 s pulse; none at all once a session is back).
-                pulseBurst()
                 // An LE session ended and no new one came within 3 s (the app died, or will not restart on this
                 // connection): close the connection iOS keeps open, so a fresh link can come up for the next connect.
                 if (c.transport.label == "l2cap") {
@@ -317,7 +288,6 @@ class Hub(private val app: TetherApp) : ConnectionListener {
                     }, 3, TimeUnit.SECONDS)
                 }
             }
-            if (!app.keys.isPaired) { LinkService.running?.peripheral?.dropKeepers(); app.prefs.edit().remove("central_bt_address").apply() }
             audioCtl.execute { audio.reconcile() }
         }
         refresh()
@@ -348,7 +318,6 @@ class Hub(private val app: TetherApp) : ConnectionListener {
                     c.peerKey?.let { app.keys.updateCentral(it, c.name, c.kind) }
                     refresh()
                 }
-                if (kindPending.remove(c) && c.isUp) holdLeFor(c)
                 extensions.peerCaps(ext(c), m.b.optJSONArray(Ext.CAPS))   // absent (older clients): no extensions
                 bg { sync(c, m.b.optLong("sms"), m.b.optLong("calls"), m.b.optString("contacts")) }
             }
@@ -852,21 +821,6 @@ class Hub(private val app: TetherApp) : ConnectionListener {
      * The BLE supervision timeout and L2CAP EOF tell us when the iPhone is really gone. We ping once a minute; after
      * 15 min of silence we wake it once and end the session only if it still does not answer (LinkPolicy.idle).
      */
-    /** Pulses soon after a session ended or the service started, while the iPhone is most likely to be reconnecting. */
-    private fun pulseBurst() {
-        for (d in LinkPolicy.PULSE_SOON_EVERY_S..LinkPolicy.PULSE_SOON_FOR_S step LinkPolicy.PULSE_SOON_EVERY_S)
-            work.schedule({ runCatching { lePulse() } }, d, TimeUnit.SECONDS)
-    }
-
-    /** Paired but no session with the iPhone: a short LE link pulse (BlePeripheral.pulseLe); unpaired: none at all. */
-    private fun lePulse() {
-        val p = LinkService.running?.peripheral ?: return
-        if (!app.keys.isPaired) { p.dropKeepers(); return }
-        val addr = app.prefs.getString("central_bt_address", null) ?: return
-        if (!LinkPolicy.pulseLeLink(paired = true, sessionUp = conns.any { it.isUp && it.transport.address == addr }, linkOpen = false)) return
-        p.pulseLe(addr)
-    }
-
     /** A session whose stream is stuck mid-record (a GATT chunk lost when iOS moved the link) is ended at once. */
     private fun stallCheck() {
         for (c in conns) if (c.stalledMs() > 10_000) c.close("stream stalled mid-record")
@@ -940,14 +894,8 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             // Every call change wakes a suspended iPhone app (answered on the Android phone or elsewhere: stop ringing now).
             wake(c)
         }
-        // Fast link from the first ring / dial, not from audio start: the switch to a 15 ms interval takes ~1.7 s, and
-        // starting the call on the idle interval (45 ms, latency 5) made its first seconds bursty (gaps up to 77 ms
-        // concealed on the iPhone, measured 2026-11-22). A call that ends without audio goes back to balanced here.
         // A call is starting: never let a call-forwarding mode left on silence it.
         if (info.state in setOf("ringing", "dialing", "connecting")) audio.restoreCallFwdIfNeeded()
-        val anyCall = CallRegistry.active().isNotEmpty()
-        if (info.state in setOf("ringing", "connecting", "dialing") || (info.state == "ended" && !anyCall && audio.target == null))
-            for (c in to) if (c.transport.label != "memory") LinkService.running?.peripheral?.tune(c.transport.address, high = info.state != "ended")
         audioCtl.execute { audio.reconcile() }
         refresh()
     }
@@ -1612,7 +1560,6 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             startHelper(k.rate, uplinkPreference.preferred.wire)
             c.sendUrgent(startMessage(k))
             muteLocalMic(true)
-            LinkService.running?.peripheral?.tune(c.transport.address, high = true)
             Log.i(TAG, "call audio started: ${k.name} @ ${k.rate} to ${c.name}")
         }
 
@@ -1642,12 +1589,9 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             uplinkMuted = false
             oldCodec?.release()
             old?.takeIf { it !== c }?.sendUrgent(Message(T.AUDIO_STOP))   // the same link (a new codec): only the new start
-            // The same phone back on a new link keeps its fast interval: no slow-down request in between (issue #13).
-            old?.takeIf { it.transport.address != c.transport.address }?.let { LinkService.running?.peripheral?.tune(it.transport.address, high = false) }
             c.sendUrgent(startMessage(k))
             uplinkTold = null   // the new audio.start: the client assumes on again
             tellUplink()
-            LinkService.running?.peripheral?.tune(c.transport.address, high = true)
             Log.i(TAG, "call audio moved from ${old?.name} to ${c.name}")
             refresh()
         }
@@ -1696,7 +1640,6 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             telecomWanted = false
             muteLocalMic(false)
             quietLocalEarpiece(false)
-            t?.let { LinkService.running?.peripheral?.tune(it.transport.address, high = false) }
             Log.i(TAG, "call audio stopped (down $downFrames frames, avg encode ${if (downFrames > 0) encodeNanos / downFrames / 1000 else 0} µs; " +
                 "up $upFrames frames, avg decode ${if (upFrames > 0) decodeNanos / upFrames / 1000 else 0} µs)")
         }

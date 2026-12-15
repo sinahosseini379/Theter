@@ -28,8 +28,8 @@ android {
         applicationId = "app.tether.android.s8"
         minSdk = 26
         targetSdk = 36
-        versionCode = tetherVersionCode
-        versionName = tetherVersion
+        versionCode = tetherVersionCode + 1
+        versionName = "$tetherVersion-s8classic.2"
     }
 
     signingConfigs {

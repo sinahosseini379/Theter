@@ -77,6 +77,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
     @Synchronized fun start() {
         if (running || !enabled) return
         running = true
+        LinkLog.add("S8 Classic: passive GATT, no outgoing LE")
         try {
             // L2CAP channels need Android 10; Android 8 and 9 link over GATT only (the PSM read answers empty).
             if (Build.VERSION.SDK_INT >= 29 && !noL2cap(ctx)) startL2cap()
@@ -103,8 +104,6 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         gattPipes.clear()
         runCatching { server?.close() }
         server = null
-        dropKeepers()
-        priorities.forget()   // Bluetooth off: no LE connection outlives it
     }
 
     @android.annotation.TargetApi(29) // started only on Android 10+
@@ -314,81 +313,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         }
     }
 
-    /**
-     * LE link to the paired iPhone, opened by us (a GATT *client* over LE), in two modes:
-     *  - held for as long as a session with it is up: while the phones are also linked over classic Bluetooth
-     *    (tethering) iOS runs GATT over whichever link it has and moves it to LE when one appears, dropping the
-     *    session; holding LE keeps it there. Released the moment the session ends: a link we hold blocks a freshly
-     *    started app's connect on iOS (seen 2026-11-22: after the app was closed and reopened it never connected
-     *    while we held the link, and connected within 2 s once we let it go).
-     *  - pulsed while paired without a session: up for [PULSE_MS], then dropped. A link coming up completes the
-     *    pending connect of a suspended or relaunched app even when iOS cannot follow our rotating address.
-     * Connection priority is requested through the held link (the GATT server API cannot): HIGH during calls.
-     */
-    private val keepers = ConcurrentHashMap<String, BluetoothGatt>()
-    private val keeperUp = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private val held = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private val wantedPriority = ConcurrentHashMap<String, Int>()
-    /**
-     * Per LE connection: when a priority request may go out (PriorityPacer, issue #13: an unanswered one drops the link
-     * 40 s later). Kept while the connection is up, across sessions: only the LE ACL going down forgets it.
-     */
-    private val priorities = app.tether.core.LinkPriorities()
-    private val pulseTimer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "le-pulse").apply { isDaemon = true } }
-
-    private fun openLe(address: String, onUp: (BluetoothGatt) -> Unit) {
-        if (!running || !BluetoothAdapter.checkBluetoothAddress(address) || keepers.containsKey(address)) return
-        val d = runCatching { adapter?.getRemoteDevice(address) }.getOrNull() ?: return
-        runCatching {
-            keepers[address] = d.connectGatt(ctx, false, object : android.bluetooth.BluetoothGattCallback() {
-                override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-                    if (newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED) { keeperUp.add(address); onUp(g) }
-                    else if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED) {
-                        keeperUp.remove(address)
-                        if (keepers[address] === g) keepers.remove(address)
-                        runCatching { g.close() }
-                    }
-                }
-            }, BluetoothDevice.TRANSPORT_LE)
-        }.onFailure { Log.w(TAG, "LE link not opened: ${it.message}") }
-    }
-
-    /** A session with this central is up: hold the LE link (see above). */
-    fun holdLe(address: String) {
-        held.add(address)
-        if (address in keeperUp) {
-            request(address)
-            return
-        }
-        // Our GATT client joins the central's LE connection: what was asked on that connection still holds.
-        openLe(address) { _ ->
-            request(address)
-            LinkLog.add("LE link held to ${LinkLog.short(address)}")
-        }
-    }
-
-    /** The session ended: let the link go at once (a held link blocks the app's next connect). */
-    fun releaseLe(address: String) {
-        held.remove(address); wantedPriority.remove(address)   // the connection's pacer stays (LinkPriorities)
-        keepers.remove(address)?.let { g -> keeperUp.remove(address); runCatching { g.disconnect(); g.close() } }
-    }
-
-    /** Paired, no session: bring an LE link up briefly, then drop it unless a session came up meanwhile. */
-    fun pulseLe(address: String) {
-        if (!LinkPolicy.pulseLeLink(paired = true, sessionUp = address in held, linkOpen = keepers.containsKey(address) || address in leLinks)) return
-        openLe(address) { _ ->
-            LinkLog.add("LE pulse to ${LinkLog.short(address)}")
-            pulseTimer.schedule({ if (address !in held) releaseLe(address) }, LinkPolicy.PULSE_UP_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
-        }
-        // Not even connected after a while (out of range): give the attempt up, the next pulse tries again.
-        pulseTimer.schedule({ if (address !in held && address !in keeperUp) releaseLe(address) }, 10_000, java.util.concurrent.TimeUnit.MILLISECONDS)
-    }
-
-    /**
-     * Close the central's LE connection (we have no session on it any more). iOS keeps the connection of an app that
-     * died for up to ~40 s, and while any LE link to us exists it does not complete the reopened app's new connect
-     * (seen 2026-11-22); closing it lets the next pulse bring a fresh link up, which completes it.
-     */
+    // Release stale incoming L2CAP links only. Never initiate a new LE link here.
     fun closeLeConnection(address: String) {
         val s = server ?: return
         val d = devices[address] ?: return
@@ -396,40 +321,6 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         runCatching { s.cancelConnection(d) }
         LinkLog.add("closed the idle LE connection to ${LinkLog.short(address)}")
     }
-
-    /** Nothing is paired any more: no link is held or pulsed. */
-    fun dropKeepers() {
-        held.clear()
-        keepers.keys.toList().forEach { releaseLe(it) }
-    }
-
-    fun tune(address: String, high: Boolean) {
-        val prio = if (high) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_BALANCED
-        wantedPriority[address] = prio
-        if (address in keeperUp && address in held) request(address)
-    }
-
-    /**
-     * Asks for the link's wanted priority, paced (PriorityPacer): never the same twice, never while the last request is
-     * unanswered (1.5 s at most), "balanced" not within 35 s of the last.
-     */
-    private fun request(address: String, due: Boolean = false) {
-        val g = keepers[address]?.takeIf { address in keeperUp && address in held } ?: return
-        val high = (wantedPriority[address] ?: BluetoothGatt.CONNECTION_PRIORITY_BALANCED) == BluetoothGatt.CONNECTION_PRIORITY_HIGH
-        val now = android.os.SystemClock.elapsedRealtime()
-        val step = if (due) priorities.due(address, now) else priorities.want(address, high, now)
-        if (step.send) {
-            runCatching { g.requestConnectionPriority(if (high) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_BALANCED) }
-            Log.i(TAG, "link priority ${if (high) "high" else "balanced"} requested")
-            if (step.unansweredMs >= 0) LinkLog.add("link priority ${if (high) "high" else "balanced"} requested while the request of " +
-                "%.1f s ago is unanswered".format(step.unansweredMs / 1000.0))
-        } else if (step.retryInMs >= 0) {
-            Log.i(TAG, "link priority ${if (high) "high" else "balanced"} in ${step.retryInMs} ms (after the last request's answer or its pause)")
-            pulseTimer.schedule({ request(address, due = true) }, step.retryInMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-        }
-    }
-
-    fun untune(address: String) = tune(address, high = false)
 
     private val txSubscribers = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
@@ -445,10 +336,11 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
      */
     fun onAcl(address: String?, le: Boolean, up: Boolean) {
         address ?: return
-        if (le) { if (up) leLinks.add(address) else { leLinks.remove(address); priorities.connectionDown(address) } }
+        if (le) { if (up) leLinks.add(address) else { leLinks.remove(address) } }
         val onLe = pipeOnLe[address] ?: return
         if (LinkPolicy.gattPipeEnds(onLe, le, up)) {
             Log.i(TAG, "gatt pipe for $address ends: ${if (le) "LE" else "classic"} link ${if (up) "up" else "down"}")
+            LinkLog.add("S8 Classic: GATT ended on ACL change (le=$le, up=$up)")
             pipeOnLe.remove(address)
             gattPipes.remove(address)?.close()
         }
@@ -459,7 +351,9 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         gattPipes.remove(device.address)?.close()
         val t = GattTransport(s, device, txChar!!)
         t.mtu = mtus[device.address] ?: 23
-        pipeOnLe[device.address] = device.address in leLinks
+        val usingLe = device.address in leLinks
+        pipeOnLe[device.address] = usingLe
+        LinkLog.add(if (usingLe) "S8 Classic: GATT with LE present" else "S8 Classic: GATT without observed LE")
         t.onPeerRestart = { first -> openPipe(s, device).received(first) }
         gattPipes[device.address] = t
         Log.i(TAG, "gatt fallback pipe opened for ${device.address}")
@@ -492,7 +386,6 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         @Suppress("unused")
         fun onConnectionUpdated(device: BluetoothDevice, interval: Int, latency: Int, timeout: Int, status: Int) {
             linkParams[device.address] = "interval %.2f ms, latency %d, timeout %d ms".format(interval * 1.25, latency, timeout * 10)
-            if (priorities.answered(device.address)) pulseTimer.execute { request(device.address, due = true) }   // a request waited for this answer
             Log.i(TAG, "link ${device.address}: ${linkParams[device.address]}")
         }
 
