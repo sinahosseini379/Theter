@@ -472,8 +472,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
             Log.i(TAG, "gatt ${device.address} state=$newState status=$status bond=${device.bondState}")
             if (newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED) {
                 devices[device.address] = device
-                // 2M PHY roughly halves air time per packet (lower latency, more headroom for audio).
-                runCatching { server?.setPreferredPhy(device, BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_OPTION_NO_PREFERRED) }
+                // S8 experiment: leave PHY negotiation to the system and peer.
                 runCatching { server?.readPhy(device) }
             }
             if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED) {

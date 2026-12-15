@@ -25,7 +25,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "app.tether.android"
+        applicationId = "app.tether.android.s8"
         minSdk = 26
         targetSdk = 36
         versionCode = tetherVersionCode
