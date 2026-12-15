@@ -750,21 +750,40 @@ object CallAudio {
     /** Result of [localCallAudio]: what was done, and whether every key was accepted. */
     data class Local(val note: String, val ok: Boolean)
 
+    enum class OutputAction { KEEP, MUTE, RESTORE }
+
+    fun outputAction(earpiece: Boolean, muted: Boolean, owned: Boolean): OutputAction = when {
+        !earpiece && owned -> OutputAction.RESTORE
+        earpiece && !muted -> OutputAction.MUTE
+        else -> OutputAction.KEEP
+    }
+
+    // Only called under audioLock. Telecom may reset the stream when the far end answers.
+    @Suppress("DEPRECATION")
+    fun quietS8Output(bridged: Boolean = true, initial: Boolean = true): String {
+        if (Build.MODEL != "SM-G950F" || silence != Silence.SAMSUNG) return ""
+        return runCatching {
+            val stream = AudioManager.STREAM_VOICE_CALL
+            val ear = bridged && audioMode() == AudioManager.MODE_IN_CALL && !headsetConnected() &&
+                !am.isSpeakerphoneOn && (Build.VERSION.SDK_INT < 31 ||
+                am.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+            val muted = am.isStreamMute(stream)
+            when (outputAction(ear, muted, streamMuted)) {
+                OutputAction.MUTE -> {
+                    muteVoiceStream(true)
+                    if (!initial) ShellEnv.log("S8 receiver mute reapplied: " + am.isStreamMute(stream))
+                }
+                OutputAction.RESTORE -> if (muted) muteVoiceStream(false) else streamMuted = false
+                OutputAction.KEEP -> Unit
+            }
+            if (initial) ", S8 receiver=$ear output mute=" + am.isStreamMute(stream) else ""
+        }.getOrElse { ", S8 mute unavailable" }
+    }
+
     /**
      * Mutes / restores the phone's own earpiece ([muted]) and, with [mic], its microphone through the vendor's own key
      * (see [Silence]; where the vendor has none, the app mutes it through Telecom). [mic] is ignored without [muted].
      */
-    // Called with audioLock held only for downlink-only S8 calls after routing settles.
-    fun quietS8Output(): String {
-        if (Build.MODEL != "SM-G950F" || silence != Silence.SAMSUNG || headsetConnected()) return ""
-        return runCatching {
-            am.setParameters("l_voice_rx_control_mode=1")
-            val stream = AudioManager.STREAM_VOICE_CALL
-            if (!am.isStreamMute(stream)) muteVoiceStream(true)
-            ", S8 output mute=" + am.isStreamMute(stream)
-        }.getOrElse { ", S8 mute unavailable" }
-    }
-
     fun localCallAudio(muted: Boolean, mic: Boolean, errors: org.json.JSONArray): Local {
         val v = if (muted) "1" else "0"
         val m = if (muted && mic) "1" else "0"

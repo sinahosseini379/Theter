@@ -758,7 +758,17 @@ object HelperMain {
                 var slowSaid = false
                 watchMeter.take()
                 while (running && callGen == gen) {
-                    repeat(10) { if (running && callGen == gen) Thread.sleep(100) }
+                    repeat(10) { tick ->
+                        if (running && callGen == gen) Thread.sleep(100)
+                        if (tick % 2 == 1 && android.os.Build.MODEL == "SM-G950F" &&
+                            !testLine && running && callGen == gen && audioLock.tryLock()) {
+                            try {
+                                if (running && callGen == gen && pathsOpen && localMuted && fwd?.on != true) {
+                                    CallAudio.quietS8Output(capture != null && inject == null, initial = false)
+                                }
+                            } finally { audioLock.unlock() }
+                        }
+                    }
                     if (!running || callGen != gen) break
                     val (df, dnz) = watchMeter.take()
                     val inj = inject

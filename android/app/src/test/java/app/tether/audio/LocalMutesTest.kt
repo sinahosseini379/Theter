@@ -1,5 +1,7 @@
 package app.tether.audio
 
+import app.tether.helper.CallAudio
+import app.tether.helper.CallAudio.OutputAction
 import app.tether.helper.CallAudio.Silence
 import app.tether.helper.LocalMutes
 import app.tether.helper.LocalMutes.Memory
@@ -11,6 +13,18 @@ import org.junit.Test
 
 /** Which of the phone's own mutes a bridged call uses (issue #2: a muted uplink on a Galaxy Z Fold 6). */
 class LocalMutesTest {
+    @Test fun receiverRearmsAfterTelecomRaisesVolume() {
+        assertEquals(OutputAction.MUTE, CallAudio.outputAction(true, false, false))
+        assertEquals(OutputAction.KEEP, CallAudio.outputAction(true, true, true))
+        assertEquals(OutputAction.MUTE, CallAudio.outputAction(true, false, true))
+    }
+
+    @Test fun routeChangeRestoresOnlyOurMute() {
+        assertEquals(OutputAction.RESTORE, CallAudio.outputAction(false, true, true))
+        assertEquals(OutputAction.KEEP, CallAudio.outputAction(false, true, false))
+        assertEquals(OutputAction.KEEP, CallAudio.outputAction(false, false, false))
+    }
+
     private fun plan(s: Silence, setting: Boolean, memory: Memory?) =
         LocalMutes.plan(s, LocalMutes.wantMicMute(setting, memory), LocalMutes.wantCheck(memory))
 
