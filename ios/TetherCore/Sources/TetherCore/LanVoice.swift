@@ -10,7 +10,22 @@ struct VoiceOffer: Codable {
 
 // Confined to TetherLink.queue. Separate nonce prefixes for phone and client.
 final class LanVoice {
-    private let connection: NWConnection
+    private var connection: NWConnection?
+    private let queue: DispatchQueue
+    private let endpoint: NWEndpoint
+    private var started = 0.0
+    private var attempts = 0
+    private var count = 0
+    var calling = false {
+        didSet {
+            guard calling != oldValue else { return }
+            if calling { count = 0 } else { log("S8 v7: received \(count) UDP audio packets") }
+            schedule()
+        }
+    }
+    private func schedule() {
+        timer?.schedule(deadline: .now(), repeating: .milliseconds(calling ? 120 : 1000), leeway: .milliseconds(10))
+    }
     private let key: SymmetricKey
     private var tx: UInt64 = 0
     private var rx: UInt64 = 0
@@ -18,7 +33,7 @@ final class LanVoice {
     private var timer: DispatchSourceTimer?
     private let frame: (AudioFrame) -> Void
     private let log: (String) -> Void
-    private var ready: Bool { ProcessInfo.processInfo.systemUptime - heard < 3.5 }
+    var ready: Bool { ProcessInfo.processInfo.systemUptime - heard < 3.5 }
 
     init?(_ offer: VoiceOffer, queue: DispatchQueue, log: @escaping (String) -> Void, frame: @escaping (AudioFrame) -> Void) {
         guard let ip = IPv4Address(offer.ip), let port = NWEndpoint.Port(rawValue: offer.port), offer.port != 0, offer.key.count == 32 else { return nil }
@@ -27,37 +42,60 @@ final class LanVoice {
         self.log = log
         self.frame = frame
         key = SymmetricKey(data: offer.key)
+        self.queue = queue
+        endpoint = .hostPort(host: .ipv4(ip), port: port)
+        connect()
+    }
+
+    private func connect() {
         let params = NWParameters.udp
+        params.serviceClass = .interactiveVoice
         params.prohibitedInterfaceTypes = [.cellular]
-        connection = NWConnection(host: .ipv4(ip), port: port, using: params)
-        connection.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
+        let c = NWConnection(to: endpoint, using: params)
+        connection = c
+        c.stateUpdateHandler = { [weak self, weak c] state in
+            guard let self, let c, self.connection === c else { return }
             switch state {
             case .ready:
+                self.started = ProcessInfo.processInfo.systemUptime
                 self.read()
-                let clock = DispatchSource.makeTimerSource(queue: queue)
-                self.timer?.cancel()
+                let clock = DispatchSource.makeTimerSource(queue: self.queue)
                 self.timer = clock
-                clock.schedule(deadline: .now(), repeating: 1)
-                clock.setEventHandler { [weak self] in self?.send(Data([0])) }
+                self.schedule()
+                clock.setEventHandler { [weak self] in
+                    guard let self else { return }
+                    if ProcessInfo.processInfo.systemUptime - max(self.heard, self.started) > 4 {
+                        self.retry()
+                    } else { self.send(Data([0])) }
+                }
                 clock.resume()
-            case .failed, .waiting:
-                self.heard = -100
-                self.timer?.cancel()
-                self.log("S8 v6: local network unavailable, Bluetooth fallback")
+            case .failed, .waiting: self.retry()
             default: break
             }
         }
-        connection.start(queue: queue)
+        c.start(queue: queue)
     }
-    deinit { timer?.cancel(); connection.cancel() }
+
+    // Keep counters across socket changes. The session key has not changed.
+    private func retry() {
+        guard let old = connection else { return }
+        connection = nil
+        old.cancel()
+        heard = -100
+        timer?.cancel()
+        timer = nil
+        attempts = min(5, attempts + 1)
+        if attempts == 1 { log("S8 v7: UDP retry, Bluetooth fallback") }
+        queue.asyncAfter(deadline: .now() + (calling ? 0.5 : Double(attempts))) { [weak self] in self?.connect() }
+    }
+    deinit { timer?.cancel(); connection?.cancel() }
     private func send(_ data: Data) {
         tx += 1
         var bytes = Data([0,0,0,2])
         withUnsafeBytes(of: tx.bigEndian) { bytes.append(contentsOf: $0) }
         guard let nonce = try? AES.GCM.Nonce(data: bytes),
               let packet = try? AES.GCM.seal(data, using: key, nonce: nonce).combined else { return }
-        connection.send(content: packet, completion: .idempotent)
+        connection?.send(content: packet, completion: .idempotent)
     }
     func audio(_ data: Data) -> Bool {
         guard ready else { return false }
@@ -65,10 +103,11 @@ final class LanVoice {
         return true
     }
     private func read() {
-        connection.receiveMessage { [weak self] data, _, _, error in
-            guard let self else { return }
+        guard let c = connection else { return }
+        c.receiveMessage { [weak self, weak c] data, _, _, error in
+            guard let self, let c, self.connection === c else { return }
             if let data { self.accept(data) }
-            if error == nil { self.read() } else { self.heard = -100 }
+            if error == nil { self.read() } else { self.retry() }
         }
     }
     private func accept(_ data: Data) {
@@ -78,10 +117,13 @@ final class LanVoice {
               let body = try? AES.GCM.open(box, using: key) else { return }
         rx = counter
         if body.first == 1 {
-            if !ready { log("S8 v6: authenticated UDP ready") }
+            if !ready { log("S8 v7: authenticated UDP ready") }
+            attempts = 0
             heard = ProcessInfo.processInfo.systemUptime
             send(Data([2]))
         } else if body.first == 3, let audio = AudioFrame.parse(Data(body.dropFirst())) {
+            count += 1
+            if count == 1 { log("S8 v7: UDP audio arriving") }
             frame(audio)
         }
     }

@@ -346,7 +346,7 @@ final class CallAudio: @unchecked Sendable {
         }
         let keepPlayout = rebuild && playRate == rate
         playRate = rate
-        if !keepPlayout { playout = PlayoutBuffer(rate: rate) }
+        if !keepPlayout { playout = PlayoutBuffer(rate: rate, hiPercentile: 0.98, burstMode: true) }
         captureFormat = codecFormat
         guard let mono = AVAudioFormat(standardFormatWithSampleRate: inFormat.sampleRate, channels: 1) else { return }
         captureMono = mono

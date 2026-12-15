@@ -113,12 +113,14 @@ public final class PlayoutBuffer: @unchecked Sendable {
     /// Which late frames the buffer covers: this percentile of the arrival delays in the ~10 s window.
     public let hiPercentile: Double
 
-    public init(rate: Double, hiPercentile: Double = 0.998) {
+    private let burstMode: Bool
+    public init(rate: Double, hiPercentile: Double = 0.998, burstMode: Bool = false) {
+        self.burstMode = burstMode
         self.rate = Int(rate)
         self.hiPercentile = hiPercentile
         minTarget = Int(rate * 0.03)   // 30 ms
         maxTarget = Int(rate * 0.12)   // 120 ms
-        target = Int(rate * 0.04)      // start at 40 ms
+        target = Int(rate * (burstMode ? 0.08 : 0.04))
         jitterFloor = Int(rate * 0.03)
         delays = [Double](repeating: 0, count: 500)
         times = [Double](repeating: 0, count: 500)
@@ -187,7 +189,7 @@ public final class PlayoutBuffer: @unchecked Sendable {
         var add = 0
         let want = tgt + f.count
         let splice = min(f.count, rate / 500)   // 2 ms
-        if quiet && before + n > want + minTarget / 3 { n -= min(before + n - want, n) }
+        if quiet && before + n > want + minTarget / 3 { n -= min(before + n - want, burstMode && before < tgt + rate / 10 ? min(n, rate / 250) : n) }
         else if quiet && isPrimed && driftPpm < -Self.slowClockPpm && before + n + minTarget / 3 < want { add = max(0, min(want - before - n, f.count - splice)) }
         f.withUnsafeBufferPointer { p in
             let base = p.baseAddress!
@@ -206,7 +208,7 @@ public final class PlayoutBuffer: @unchecked Sendable {
         // audio. Below it nothing is cut from speech: the listener already waited through the stall, and every word
         // still comes, a little late; the delay goes again in the next pauses (quiet frames written short, above).
         var cut = 0
-        let ceiling = max(tgt + maxTarget, maxBacklog)
+        let ceiling = burstMode ? max(tgt + rate / 10, rate / 5) : max(tgt + maxTarget, maxBacklog)
         if live > ceiling { cut = live - ceiling; ring.skip(cut); skip += cut; live = ceiling }
         lock.lock()
         if !primed && live >= tgt { primed = true }

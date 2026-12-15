@@ -79,7 +79,7 @@ public final class TetherLink: NSObject {
     private var callsUp = false
     /// The app tells the link whether any call is up (after every call change), so it never restarts the session to
     /// try L2CAP again during a call.
-    public func setCallsUp(_ up: Bool) { queue.async { self.callsUp = up } }
+    public func setCallsUp(_ up: Bool) { queue.async { self.callsUp = up; self.voice?.calling = up } }
     private var audioBacklog = 0
     /// Round trip of the last keep-alive ping over the link, in ms (nil until one came back).
     public private(set) var lastRoundTripMs: Int?
@@ -332,7 +332,7 @@ public final class TetherLink: NSObject {
         upgradeItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.transport == "gatt", self.session != nil, let p = self.peripheral, p.state == .connected else { return }
-            guard !self.callsUp else { self.scheduleL2capUpgrade(); return }
+            guard !self.callsUp, self.voice?.ready != true else { self.scheduleL2capUpgrade(); return }
             self.upgradeTries += 1
             let reason = "trying L2CAP again (this connection fell back to GATT after a failed L2CAP open; try \(self.upgradeTries))"
             self.resetSession(reason: reason)
@@ -555,10 +555,12 @@ public final class TetherLink: NSObject {
             let h = try Control.header(payload)
             if h.t == "s8.offer" {
                 if let offer = try? Control.body(VoiceOffer.self, from: payload) {
+                    guard voice == nil else { return }
                     voice = LanVoice(offer, queue: queue, log: log) { [weak self] frame in
                         guard let self else { return }
                         self.delegate?.link(self, didReceiveAudio: frame)
                     }
+                    voice?.calling = callsUp
                 }
                 return
             }
