@@ -18,12 +18,14 @@ struct LinkView: View {
         NavigationStack {
             ScrollViewReader { scroller in
             List {
-                if !model.isPaired {
-                    SetupGuideSection(
-                        status: stateLine,
-                        linkState: model.linkState
-                    ) { scanning = true }
-                } else {
+                Section("S8 • TCP / UDP") {
+                    Button { scanning = true } label: { Label("اسکن کد اتصال S8", systemImage: "qrcode.viewfinder") }
+                    if !model.linkState.isConnected {
+                        Text("به تترینگ بلوتوث یا هات‌اسپات S8 وصل شو. وقتی آدرس V9 TCP روی سامسونگ ظاهر شد، کد را اسکن کن.")
+                            .font(.footnote)
+                    }
+                }
+                if model.isPaired {
                     Section {
                         HStack(spacing: 14) {
                             Image(systemName: model.linkState.isConnected ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
@@ -34,7 +36,7 @@ struct LinkView: View {
                                 Text(model.peerName).font(.headline)
                                 Text(stateLine).font(.subheadline).foregroundStyle(.secondary)
                                 if model.linkState == .searching {
-                                    Text("Open Tether on the Android phone and check that Bluetooth is enabled on both devices.")
+                                    Text("اگر آدرس شبکه عوض شده، کد جدید S8 را اسکن کن.")
                                         .font(.footnote)
                                         .foregroundStyle(.secondary)
                                 }
@@ -55,7 +57,7 @@ struct LinkView: View {
 
                     Section {
                         Label {
-                            Text("Tether keeps the link in the background and when the screen is locked. Swiping Tether away in the app switcher stops it until you open it again: iOS does not relaunch a force-quit app for Bluetooth.")
+                            Text("در حالت شبکه، آیفون ممکن است برنامه را در پس‌زمینه متوقف کند. برای دریافت مطمئن‌تر تماس، برنامه را باز نگه دار.")
                                 .font(.footnote)
                         } icon: {
                             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
@@ -303,7 +305,7 @@ struct LinkView: View {
 
     private var stateLine: String {
         switch model.linkState {
-        case .connected(let t): String(localized: "Connected over \(t == "l2cap" ? "L2CAP" : "GATT")")
+        case .connected(let t): String(localized: "Connected over \(t == "tcp" ? "TCP" : (t == "l2cap" ? "L2CAP" : "GATT"))")
         case .connecting, .handshaking: String(localized: "Connecting…")
         case .searching: model.isPaired ? String(localized: "Searching for Android phone…") : String(localized: "Not paired")
         case .poweredOff: String(localized: "Bluetooth is off")
@@ -1036,8 +1038,8 @@ struct PairingView: View {
 
     private func scan(_ text: String) {
         guard !manual && !completed else { return }
-        guard let code = PairingCode.parse(text) else {
-            error = String(localized: "That is not a Tether pairing code.")
+        guard let code = PairingCode.parse(text), !code.lan.isEmpty else {
+            error = String(localized: "تترینگ را روشن کن و کد V9 TCP را اسکن کن.")
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
             return
         }
@@ -1111,7 +1113,7 @@ struct ManualPairingView: View {
 
     private func use() {
         if let code = PairingCode.parse(trimmedCode) { done(code) }
-        else { error = String(localized: "That is not a Tether pairing code.") }
+        else { error = String(localized: "تترینگ را روشن کن و کد V9 TCP را اسکن کن.") }
     }
 }
 

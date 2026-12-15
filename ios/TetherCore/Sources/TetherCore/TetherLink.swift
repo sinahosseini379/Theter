@@ -1,6 +1,7 @@
 // The CoreBluetooth central exists on Apple platforms only; everything else in TetherCore builds everywhere.
 #if canImport(CoreBluetooth)
 import CoreBluetooth
+import Network
 import CryptoKit
 import Foundation
 
@@ -42,6 +43,69 @@ public final class TetherLink: NSObject {
     public let queue: DispatchQueue
     public private(set) var state: State = .unpaired { didSet { if state != oldValue { delegate?.link(self, didChange: state) } } }
     public var log: (String) -> Void = { print("[link] \($0)") }
+
+    #if os(iOS) || V9_TEST
+    private let networkOnly = true
+    #else
+    private let networkOnly = false
+    #endif
+    private var tcp: NWConnection?
+    private var hosts: [String] = []
+    private var index = 0
+    private var queuedBytes = 0
+    private let defaultsKey = "S8.v9.hosts"
+
+    private func startTCP() {
+        guard isPaired else { state = .unpaired; return }
+        guard !hosts.isEmpty else { state = .searching; log("S8 v9: scan the network QR"); return }
+        guard tcp == nil else { return }
+        let host = hosts[index % hosts.count]
+        guard PairingCode.privateHost(host), let ip = IPv4Address(host) else { return }
+        let options = NWProtocolTCP.Options()
+        options.noDelay = true
+        options.enableKeepalive = true
+        options.keepaliveIdle = 10
+        options.keepaliveInterval = 3
+        options.keepaliveCount = 3
+        let config = NWParameters(tls: nil, tcp: options)
+        config.prohibitedInterfaceTypes = [.cellular]
+        let c = NWConnection(host: .ipv4(ip), port: 41783, using: config)
+        tcp = c
+        settingUp = true
+        state = .connecting
+        log("S8 v9: TCP route \(index % hosts.count + 1)/\(hosts.count)")
+        c.stateUpdateHandler = { [weak self,weak c] status in
+            guard let self, let c, self.tcp === c else { return }
+            switch status {
+            case .ready:
+                guard self.transport == "none" else { return }
+                self.readTCP(c)
+                self.openTransport("tcp")
+            case .failed(let e): self.failAndRetry("TCP failed: " + e.localizedDescription)
+            case .waiting(let e): self.log("S8 v9: TCP waiting " + e.localizedDescription)
+            default: break
+            }
+        }
+        queue.asyncAfter(deadline: .now() + 5) { [weak self,weak c] in
+            guard let self, let c, self.tcp === c, self.transport == "none" else { return }
+            self.failAndRetry("TCP connect timeout")
+        }
+        queue.asyncAfter(deadline: .now() + 15) { [weak self,weak c] in
+            guard let self, let c, self.tcp === c, self.settingUp else { return }
+            self.failAndRetry("TCP handshake timeout")
+        }
+        c.start(queue: queue)
+    }
+
+    private func readTCP(_ c: NWConnection) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self,weak c] data, _, ended, error in
+            guard let self, let c, self.tcp === c else { return }
+            if let data, !data.isEmpty { self.received(data) }
+            guard self.tcp === c else { return }
+            if ended || error != nil { self.failAndRetry("TCP closed"); return }
+            self.readTCP(c)
+        }
+    }
 
     private let store: IdentityStore
     private var central: CBCentralManager!
@@ -100,6 +164,11 @@ public final class TetherLink: NSObject {
         self.store = store
         self.queue = queue
         super.init()
+        if networkOnly {
+            hosts = (UserDefaults.standard.stringArray(forKey: defaultsKey) ?? []).filter(PairingCode.privateHost)
+            queue.async { [weak self] in self?.startTCP() }
+            return
+        }
         var opts: [String: Any] = [CBCentralManagerOptionShowPowerAlertKey: true]
         #if os(iOS)
         if let restoreID { opts[CBCentralManagerOptionRestoreIdentifierKey] = restoreID }
@@ -114,6 +183,17 @@ public final class TetherLink: NSObject {
     public func pair(with code: PairingCode) {
         queue.async {
             self.log("pairing with \(code.deviceName)")
+            if self.networkOnly {
+                guard !code.lan.isEmpty else {
+                    self.delegate?.link(self, didFail: "Enable Android tethering and scan the V9 network QR.")
+                    return
+                }
+                self.retryItem?.cancel()
+                self.hosts = code.lan
+                self.index = 0
+                self.failures.removeAll()
+                UserDefaults.standard.removeObject(forKey: self.defaultsKey)
+            }
             self.pairing = code
             self.foreign.clear()
             self.pairingRejects = 0
@@ -132,10 +212,12 @@ public final class TetherLink: NSObject {
             self.queue.asyncAfter(deadline: .now() + 0.3) {
                 self.store.peerKey = nil
                 self.store.peerName = nil
+                self.hosts.removeAll()
+                UserDefaults.standard.removeObject(forKey: self.defaultsKey)
                 self.store.peripheralID = nil
                 self.pairing = nil
                 self.disconnect(reason: "unpaired")
-                self.central.stopScan()
+                self.central?.stopScan()
                 self.state = .unpaired
             }
         }
@@ -156,7 +238,7 @@ public final class TetherLink: NSObject {
             guard self.state.isConnected, let session = self.session else { return }
             if self.voice?.audio(frame.encoded()) == true { return }
             // Drop-late: if the transport is backed up by more than ~100 ms of audio, skip this frame.
-            if self.outBuffer.count > 4096 || self.audioBacklog > 5 { return }
+            if self.queuedBytes > 4096 || self.outBuffer.count > 4096 || self.audioBacklog > 5 { return }
             guard let r = try? session.seal(channel: Proto.channelAudio, frame.encoded()) else { return }
             self.write(r.encoded())
         }
@@ -187,6 +269,7 @@ public final class TetherLink: NSObject {
     }
 
     private func startIfReady() {
+        if networkOnly { startTCP(); return }
         let busy = settingUp || session != nil || handshake != nil || channel != nil || transport != "none"
         switch LinkStart.step(poweredOn: central.state == .poweredOn, paired: isPaired, held: Self.phase(peripheral), sessionOrSetup: busy) {
         case .notReady, .waitForConnect, .keep: return
@@ -219,7 +302,18 @@ public final class TetherLink: NSObject {
     /// The app came to the foreground. Without a session, start over: a pending connect iOS has not completed (for
     /// example issued while the Android phone held its own LE link) is cancelled and issued again, with a scan, and
     /// the back-off from earlier failures is forgotten: opening the app must link within seconds.
-    public func appBecameActive() { connectAfresh("app active without a session: connecting afresh") }
+    public func appBecameActive() {
+        queue.async {
+            if let c = self.tcp, self.state.isConnected {
+                let sent = Date()
+                self.sendNow(MsgType.ping, PingBody(ts: Int64(sent.timeIntervalSince1970 * 1000)))
+                self.queue.asyncAfter(deadline: .now() + 6) { [weak self,weak c] in
+                    guard let self, let c, self.tcp === c, self.lastReceivedAt < sent else { return }
+                    self.failAndRetry("TCP silent on foreground")
+                }
+            } else { self.connectAfresh("app active without a session: connecting afresh") }
+        }
+    }
 
     private func connectAfresh(_ why: String) {
         queue.async {
@@ -293,6 +387,10 @@ public final class TetherLink: NSObject {
             let i: InputStream? = ch.inputStream, o: OutputStream? = ch.outputStream
             i?.close(); o?.close()
         }
+        let socket = tcp
+        tcp = nil
+        socket?.cancel()
+        queuedBytes = 0
         channel = nil
         resettingTX = false
         waitingWrite = false
@@ -315,6 +413,13 @@ public final class TetherLink: NSObject {
 
     private func failAndRetry(_ reason: String) {
         delegate?.link(self, didFail: reason)
+        if networkOnly {
+            disconnect(reason: reason)
+            state = .searching
+            if !hosts.isEmpty { index = (index + 1) % hosts.count }
+            scheduleRetry(after: index == 0 ? 2 : 0.25)
+            return
+        }
         // The session ended but the Bluetooth connection is still up (the Android phone closed the channel, a stalled
         // stream, a protocol error): start a new session on it. Cancelling and connecting again does not work then:
         // iOS does not complete a new connect while an LE link to the Android phone still exists, and that link
@@ -392,7 +497,7 @@ public final class TetherLink: NSObject {
         setupWatchdog?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self, !self.state.isConnected, self.peripheral?.state == .connected else { return }
-            self.log("S8 v8: timeout at " + self.setupStep)
+            self.log("S8 v9: timeout at " + self.setupStep)
             self.directNext = !self.directAttempt
             self.failAndRetry("setup timed out")
         }
@@ -407,7 +512,7 @@ public final class TetherLink: NSObject {
         pairing = nil
         store.peerKey = nil
         disconnect(reason: "pairing rejected")
-        central.stopScan()
+        central?.stopScan()
         state = .unpaired
     }
 
@@ -450,11 +555,20 @@ public final class TetherLink: NSObject {
         handshake = hs
         state = .handshaking
         setupStep = "HELLO"
-        log("S8 v8: sending HELLO over " + name)
+        log("S8 v9: sending HELLO over " + name)
         write(hs.hello().encoded())
     }
 
     private func write(_ bytes: Data) {
+        if let c = tcp {
+            queuedBytes += bytes.count
+            c.send(content: bytes, completion: .contentProcessed { [weak self,weak c] error in
+                guard let self, let c, self.tcp === c else { return }
+                self.queuedBytes -= bytes.count
+                if error != nil { self.failAndRetry("TCP send failed") }
+            })
+            return
+        }
         outBuffer.append(bytes)
         flush()
     }
@@ -545,7 +659,7 @@ public final class TetherLink: NSObject {
                 throw HandshakeError.rejected(reason)
             }
             setupStep = "FINISH"
-            log("S8 v8: HELLO reply received")
+            log("S8 v9: HELLO reply received")
             let (s, fin) = try hs.receive(r)
             keys = hs.keys
             session = s
@@ -564,7 +678,8 @@ public final class TetherLink: NSObject {
                 log("paired")
             }
             if let p = peripheral { store.peripheralID = p.identifier }
-            central.stopScan()
+            central?.stopScan()
+            if networkOnly { UserDefaults.standard.set(hosts, forKey: defaultsKey) }
             state = .connected(transport: transport)
             sessionSince = Date()
             restartsOnOpenConnection = 0
@@ -574,7 +689,7 @@ public final class TetherLink: NSObject {
             setupWatchdog?.cancel(); setupWatchdog = nil
             failures.removeAll()
             retryItem?.cancel(); retryItem = nil
-            if transport == "gatt" { sendNow("s8.voice", Empty()) }
+            if transport == "gatt" || transport == "tcp" { sendNow("s8.voice", Empty()) }
             startKeepalive()
             return
         }
@@ -584,7 +699,7 @@ public final class TetherLink: NSObject {
             let h = try Control.header(payload)
             if h.t == "s8.offer" {
                 if let offer = try? Control.body(VoiceOffer.self, from: payload) {
-                    guard voice == nil else { return }
+                    guard voice == nil, !networkOnly || offer.ip == hosts[index % hosts.count] else { return }
                     voice = LanVoice(offer, queue: queue, log: log) { [weak self] frame in
                         guard let self else { return }
                         self.delegate?.link(self, didReceiveAudio: frame)
@@ -855,7 +970,7 @@ extension TetherLink: CBPeripheralDelegate {
         if L2capUpgrade.worthRetrying(why) { l2capOpenFailed = true }
         resettingTX = directAttempt && tx.isNotifying
         setupStep = resettingTX ? "TX reset" : "TX subscribe"
-        log("S8 v8: " + setupStep)
+        log("S8 v9: " + setupStep)
         p.setNotifyValue(!resettingTX, for: tx)
     }
 
@@ -881,7 +996,7 @@ extension TetherLink: CBPeripheralDelegate {
             failAndRetry("RX write: " + error.localizedDescription)
             return
         }
-        if outBuffer.isEmpty && handshake != nil { log("S8 v8: acknowledged " + setupStep) }
+        if outBuffer.isEmpty && handshake != nil { log("S8 v9: acknowledged " + setupStep) }
         flush()
     }
 

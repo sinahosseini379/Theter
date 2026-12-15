@@ -9,6 +9,13 @@ public struct PairingCode: Equatable, Sendable {
     public var peripheralKey: Data
     public var token: Data
     public var deviceName: String
+    public var lan: [String] = []
+
+    public static func privateHost(_ host: String) -> Bool {
+        let bytes = host.split(separator: ".", omittingEmptySubsequences: false).compactMap { UInt8($0) }
+        guard bytes.count == 4, bytes.map({ String($0) }).joined(separator: ".") == host else { return false }
+        return bytes[0] == 10 || (bytes[0] == 172 && (16...31).contains(bytes[1])) || (bytes[0] == 192 && bytes[1] == 168)
+    }
 
     public init(peripheralKey: Data, token: Data, deviceName: String) {
         self.peripheralKey = peripheralKey
@@ -22,7 +29,8 @@ public struct PairingCode: Equatable, Sendable {
 
     /// The link form (what the QR code holds since 1.2).
     public var link: String {
-        Self.linkPrefix + peripheralKey.base64URL() + "." + token.base64URL() + "." + Data(deviceName.utf8).base64URL()
+        let body = Self.linkPrefix + peripheralKey.base64URL() + "." + token.base64URL() + "." + Data(deviceName.utf8).base64URL()
+        return lan.isEmpty ? body : body + "&lan=" + lan.joined(separator: ",")
     }
 
     /// True for a `tether:` pairing link (`tether://pair?…` or `tether:pair?…`), valid or not.
@@ -36,9 +44,15 @@ public struct PairingCode: Equatable, Sendable {
         let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
         if isPairLink(trimmed) {
             guard let q = trimmed.split(separator: "?", maxSplits: 1).last else { return nil }
+            let hosts = q.split(separator: "&").first { $0.hasPrefix("lan=") }?.dropFirst(4)
+                .split(separator: ",").prefix(3).map { String($0) }.filter { privateHost($0) } ?? []
             for item in q.split(separator: "&") {
                 let kv = item.split(separator: "=", maxSplits: 1)
-                if kv.count == 2, kv[0] == "c" { return parseBody(String(kv[1]).removingPercentEncoding ?? String(kv[1])) }
+                if kv.count == 2, kv[0] == "c" {
+                    var code = parseBody(String(kv[1]).removingPercentEncoding ?? String(kv[1]))
+                    code?.lan = hosts
+                    return code
+                }
             }
             return nil
         }

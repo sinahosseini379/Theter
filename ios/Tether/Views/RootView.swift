@@ -95,8 +95,8 @@ struct RootView: View {
                 return Alert(
                     title: Text("Pair with \(name)?"),
                     message: Text(model.isPaired
-                        ? "This replaces the current pairing and removes the synced data from this iPhone."
-                        : "Calls, texts, contacts and call history of that phone will come to this iPhone over Bluetooth."),
+                        ? "Pairing with a different phone replaces the previous synced data."
+                        : "Calls, texts, contacts and call history will sync over your local network."),
                     primaryButton: .default(Text("Pair")) { model.pair(req.code) },
                     secondaryButton: .cancel())
             }

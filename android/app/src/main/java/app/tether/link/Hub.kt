@@ -869,7 +869,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
     }
 
     /** GATT notification on the wake characteristic: reliably wakes a suspended iPhone app. */
-    fun wake(c: Connection): String = LinkService.running?.peripheral?.wake(c.transport.address) ?: "no peripheral"
+    fun wake(c: Connection): String = if (c.transport is PanTransport) "TCP" else LinkService.running?.peripheral?.wake(c.transport.address) ?: "no peripheral"
 
     /**
      * Call info as one client sees it. `elsewhere` = the call's audio is on another client (it was answered
@@ -1517,7 +1517,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         private fun codecFor(c: Connection): VoiceCodec = try {
             if ("opus" in c.codecs && OpusCodec.available()) {
                 if (c.lanReady) {
-                    LinkLog.add("S8 v6: UDP Opus 32000")
+                    LinkLog.add("S8 v9: UDP Opus 32000")
                     OpusCodec()
                 } else if (c.transport is GattTransport) {
                     LinkLog.add("S8 v6: fallback Opus 9600 CBR, MTU " + c.transport.mtu)

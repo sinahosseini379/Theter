@@ -445,7 +445,9 @@ final class AppModel {
     // MARK: actions
 
     func pair(_ code: PairingCode) {
+        guard !code.lan.isEmpty else { lastError = "Enable S8 tethering, then scan the V9 TCP QR."; return }
         lastError = nil
+        if identity.peerKey == code.peripheralKey { link.pair(with: code); return }
         data = Snapshot()
         store.wipe()
         rebuildIndex()

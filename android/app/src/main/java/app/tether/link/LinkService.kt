@@ -28,6 +28,7 @@ import org.json.JSONObject
 /** Foreground service that keeps the BLE peripheral and the hub alive. */
 class LinkService : Service() {
     private lateinit var app: TetherApp
+    internal var pan: PanTcp? = null; private set
     private var ble: BlePeripheral? = null
     private val uiListener: () -> Unit = { updateNotification() }
 
@@ -43,7 +44,8 @@ class LinkService : Service() {
         startBle()
         registerReceiver(btReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
         LinkLog.init(this)
-        LinkLog.add("service started")
+        LinkLog.add("S8 v9: service started")
+        pan = PanTcp(app.hub).also { it.start() }
         registerReceiver(aclReceiver, IntentFilter().apply {
             addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED)
@@ -72,6 +74,7 @@ class LinkService : Service() {
     }
 
     override fun onDestroy() {
+        pan?.stop(); pan = null
         running = null
         app.hub.removeListener(uiListener)
         runCatching { unregisterReceiver(btReceiver) }

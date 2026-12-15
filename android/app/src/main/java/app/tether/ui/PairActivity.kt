@@ -8,6 +8,7 @@ import android.view.Gravity
 import android.widget.ImageView
 import android.widget.LinearLayout
 import app.tether.R
+import app.tether.link.LinkService
 import app.tether.core.PairingCode
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -21,6 +22,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 class PairActivity : Screen() {
     private var qrUntil = 0L
     private var qrBitmap: Bitmap? = null
+    private var hosts = ""
     private var qrLegacy = false
     private var pairedAtOpen = -1
     private var newDevice: String? = null
@@ -37,7 +39,10 @@ class PairActivity : Screen() {
     }
 
     private fun tick() {
-        main.postDelayed({ if (qrUntil > 0) render(); tick() }, 1000)
+        main.postDelayed({ if (qrUntil > 0) {
+            if (hosts != LinkService.running?.pan?.hosts.orEmpty()) app.keys.openPairingCurrent()?.let { drawQr(it) }
+            render()
+        }; tick() }, 1000)
     }
 
     private fun showCode() {
@@ -49,8 +54,9 @@ class PairActivity : Screen() {
     /** The QR code holds the `tether://pair?c=…` link (the iPhone's Camera opens it in Cellular), or for Cellular 1.1
      *  the `tether1:` form of the same code. */
     private fun drawQr(code: PairingCode) {
+        hosts = LinkService.running?.pan?.hosts.orEmpty()
         val size = 720
-        val m = QRCodeWriter().encode(if (qrLegacy) code.encode() else code.link(), BarcodeFormat.QR_CODE, size, size,
+        val m = QRCodeWriter().encode(if (qrLegacy) code.encode() else code.link() + if (hosts.isEmpty()) "" else "&lan=$hosts", BarcodeFormat.QR_CODE, size, size,
             mapOf(EncodeHintType.MARGIN to 1))
         val px = IntArray(size * size) { if (m[it % size, it / size]) Color.BLACK else Color.WHITE }   // theme: ok, a QR code must be black on white
         qrBitmap = Bitmap.createBitmap(px, size, size, Bitmap.Config.ARGB_8888)
@@ -70,6 +76,7 @@ class PairActivity : Screen() {
                 setImageBitmap(qrBitmap); adjustViewBounds = true
                 contentDescription = getString(R.string.ui_pair_scan)
             }, LinearLayout.LayoutParams(dp(232), dp(232)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(8); bottomMargin = dp(16) })
+            codeCard.addView(centered(muted(if (hosts.isBlank()) "V9 • Enable Bluetooth tethering or Wi-Fi hotspot" else "V9 TCP • $hosts")))
             codeCard.addView(centered(text(getString(R.string.ui_pair_scan), 16f, medium = true)))
             codeCard.addView(centered(muted(getString(if (qrLegacy) R.string.pair_hint_old else R.string.ui_pair_scan_sub))),
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })

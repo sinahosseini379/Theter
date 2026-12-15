@@ -106,7 +106,7 @@ class Connection(val transport: Transport, private val keys: Keys, private val l
     @Volatile private var voice: LanVoice? = null
     val lanReady get() = voice?.ready == true
     @Synchronized private fun requestVoice() {
-        if (voice == null && isUp && transport is GattTransport) {
+        if (voice == null && isUp && (transport is GattTransport || transport is PanTransport)) {
             voice = LanVoice(this) { onVoice(it) }.also { it.start() }
         }
     }
@@ -307,7 +307,7 @@ class Connection(val transport: Transport, private val keys: Keys, private val l
         }
         // We end it (not the iPhone, not a dead link): wake the iPhone app first. A suspended app is not woken for its
         // closed channel and only noticed ~30 s later, when iOS dropped the idle connection (seen 2026-11-22).
-        if (reason != "transport closed" && transport.label != "memory") LinkService.running?.peripheral?.wake(transport.address)
+        if (reason != "transport closed" && transport !is PanTransport && transport.label != "memory") LinkService.running?.peripheral?.wake(transport.address)
         transport.close()
         listener.onClosed(this)
     }
