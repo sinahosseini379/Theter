@@ -15,6 +15,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GattWriteTest {
+    @Test fun notifyDescriptor() {
+        assertTrue(GattCompat.notificationsEnabled(byteArrayOf(1, 0)))
+        for (v in listOf(null, byteArrayOf(), byteArrayOf(1), byteArrayOf(2, 0), byteArrayOf(0, 0), byteArrayOf(1, 1)))
+            assertFalse(GattCompat.notificationsEnabled(v))
+    }
+
+    @Test fun compactAudioRoundTrip() {
+        val enc = app.tether.audio.OpusCodec(bitrate = 9600, variableRate = false)
+        val dec = app.tether.audio.OpusCodec()
+        repeat(50) { j ->
+            val packet = enc.encode(ShortArray(320) { (12000 * kotlin.math.sin((it + 320*j) * 0.13)).toInt().toShort() }).single()
+            assertEquals(24, packet.size)
+            assertEquals(320, dec.decode(packet)!!.size)
+        }
+    }
+
     @Test fun indicationDescriptorIsSeparateFromWakeNotifications() {
         assertTrue(GattCompat.indicationsEnabled(byteArrayOf(2, 0)))
         for (v in listOf(null, byteArrayOf(), byteArrayOf(2), byteArrayOf(1, 0), byteArrayOf(0, 0), byteArrayOf(2, 1)))

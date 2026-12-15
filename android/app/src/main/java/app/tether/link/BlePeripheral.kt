@@ -77,7 +77,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
     @Synchronized fun start() {
         if (running || !enabled) return
         running = true
-        LinkLog.add("S8 Classic v4: confirmed GATT TX, no outgoing LE")
+        LinkLog.add("S8 Classic v5: adaptive GATT TX, no outgoing LE")
         try {
             // L2CAP channels need Android 10; Android 8 and 9 link over GATT only (the PSM read answers empty).
             if (Build.VERSION.SDK_INT >= 29 && !noL2cap(ctx)) startL2cap()
@@ -168,7 +168,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         service.addCharacteristic(BluetoothGattCharacteristic(RX_CHAR,
             BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE or BluetoothGattCharacteristic.PROPERTY_WRITE,
             LinkSecurity.CHAR_WRITE))
-        val tx = BluetoothGattCharacteristic(TX_CHAR, BluetoothGattCharacteristic.PROPERTY_INDICATE, LinkSecurity.CHAR_READ)
+        val tx = BluetoothGattCharacteristic(TX_CHAR, BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_INDICATE, LinkSecurity.CHAR_READ)
         tx.addDescriptor(BluetoothGattDescriptor(CCCD, LinkSecurity.DESC_READ_WRITE))
         service.addCharacteristic(tx)
         txChar = tx
@@ -322,7 +322,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         LinkLog.add("closed the idle LE connection to ${LinkLog.short(address)}")
     }
 
-    private val txSubscribers = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val txSubscribers = ConcurrentHashMap<String, Boolean>()
 
     /** Centrals with an LE link right now (from the ACL broadcasts); a GATT pipe without one runs over classic. */
     private val leLinks = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -349,9 +349,9 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
     /** A new GATT pipe (and session) for this central; an older pipe of the same central is closed first. */
     private fun openPipe(s: BluetoothGattServer, device: BluetoothDevice): GattTransport {
         gattPipes.remove(device.address)?.close()
-        val t = GattTransport(s, device, txChar!!)
+        val t = GattTransport(s, device, txChar!!, txSubscribers[device.address] == true)
         t.mtu = mtus[device.address] ?: 23
-        LinkLog.add("S8 v4: GATT start MTU " + t.mtu)
+        LinkLog.add("S8 v5: GATT start MTU " + t.mtu)
         val usingLe = device.address in leLinks
         pipeOnLe[device.address] = usingLe
         LinkLog.add(if (usingLe) "S8 Classic: GATT with LE present" else "S8 Classic: GATT without observed LE")
@@ -425,16 +425,11 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
                 devices[device.address] = device
                 Log.i(TAG, "wake notifications ${if (on) "on" else "off"} for ${device.address}")
             } else if (descriptor.uuid == CCCD && descriptor.characteristic.uuid == TX_CHAR) {
-                // Only the TX data path uses indications. Wake remains notify-only.
-                val on = GattCompat.indicationsEnabled(value)
-                if (!on && value?.firstOrNull()?.toInt() == 1) {
-                    LinkLog.add("S8 v4: TX notify-only request, refresh iPhone GATT cache")
-                    if (responseNeeded) s.sendResponse(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, 0, null)
-                    return
-                }
-                if (on) LinkLog.add("S8 v4: TX indications enabled")
+                val confirmed = GattCompat.indicationsEnabled(value)
+                val on = confirmed || GattCompat.notificationsEnabled(value)
+                if (on) LinkLog.add("S8 v5: TX " + if (confirmed) "indications" else "notifications")
                 // A (re)subscription always starts a fresh pipe: the central is setting up a new session.
-                if (on) { txSubscribers.add(device.address); openPipe(s, device) }
+                if (on) { txSubscribers[device.address] = confirmed; openPipe(s, device) }
                 else { txSubscribers.remove(device.address); gattPipes.remove(device.address)?.close() }
             }
             if (responseNeeded) s.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
@@ -445,7 +440,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
             if (characteristic.uuid == RX_CHAR && value != null) {
                 // A pipe whose session ended is never reused; a subscribed central writing again gets a fresh one.
                 val p = gattPipes[device.address]?.takeIf { !it.isClosed }
-                    ?: server?.takeIf { device.address in txSubscribers }?.let { openPipe(it, device) }
+                    ?: server?.takeIf { txSubscribers.containsKey(device.address) }?.let { openPipe(it, device) }
                 p?.received(value)
             }
             if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)

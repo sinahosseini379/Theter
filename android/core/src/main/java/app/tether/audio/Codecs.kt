@@ -33,16 +33,16 @@ class PcmuCodec : VoiceCodec {
  * VBR (transparent for wideband speech), complexity 3: paced like a call (one frame per 20 ms, release build compiled ahead of time) it costs 3.7 ms per frame on the Android phone vs 5.2 ms at 5 (codec_bench_paced); speech quality at 32 kbps wideband barely changes. No DTX (a playout buffer reads DTX gaps as underruns)
  * and no in-band FEC: L2CAP is a reliable channel, frames only go missing when we drop them for lateness.
  */
-class OpusCodec(override val rate: Int = 16000, val bitrate: Int = 32000, complexity: Int = 3) : VoiceCodec {
+class OpusCodec(override val rate: Int = 16000, val bitrate: Int = 32000, complexity: Int = 3, variableRate: Boolean = true) : VoiceCodec {
     override val id = AudioFrame.OPUS
     override val name = "opus"
     private val frame = rate / 50
     private val enc = io.github.jaredmdobson.concentus.OpusEncoder(rate, 1, io.github.jaredmdobson.concentus.OpusApplication.OPUS_APPLICATION_VOIP).apply {
-        setBitrate(bitrate)
+        setBitrate(this@OpusCodec.bitrate)
         setComplexity(complexity)
         setSignalType(io.github.jaredmdobson.concentus.OpusSignal.OPUS_SIGNAL_VOICE)
         setMaxBandwidth(io.github.jaredmdobson.concentus.OpusBandwidth.OPUS_BANDWIDTH_WIDEBAND)
-        setUseVBR(true); setUseConstrainedVBR(true)
+        setUseVBR(variableRate); setUseConstrainedVBR(variableRate)
         setUseDTX(false); setUseInbandFEC(false)
     }
     private val dec = io.github.jaredmdobson.concentus.OpusDecoder(rate, 1)

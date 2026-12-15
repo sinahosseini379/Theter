@@ -11,6 +11,9 @@ object GattCompat {
     const val SUCCESS = 0
     const val FAILED = 3
 
+    fun notificationsEnabled(value: ByteArray?): Boolean =
+        value != null && value.size == 2 && value[0].toInt() == 1 && value[1].toInt() == 0
+
     fun indicationsEnabled(value: ByteArray?): Boolean =
         value != null && value.size == 2 && value[0].toInt() == 2 && value[1].toInt() == 0
 

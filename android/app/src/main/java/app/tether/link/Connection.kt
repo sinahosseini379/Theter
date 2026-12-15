@@ -107,7 +107,7 @@ class Connection(val transport: Transport, private val keys: Keys, private val l
         if (state != State.UP) return
         if (transport is GattTransport) lastGATTFrameAt = SystemClock.elapsedRealtime()
         // Never let audio pile up: drop the oldest audio frame (it is the stalest), never a call event or record.
-        if (prio.size > 25) prio.firstOrNull { it.audio }?.let { if (prio.remove(it)) audioDelay.droppedOverflow() }
+        if (prio.size > (if (transport is GattTransport) 1 else 25)) prio.firstOrNull { it.audio }?.let { if (prio.remove(it)) audioDelay.droppedOverflow() }
         prio.put(Item(Proto.CH_AUDIO, frame, true))
     }
 
@@ -288,7 +288,7 @@ class Connection(val transport: Transport, private val keys: Keys, private val l
             Log.i(TAG, "link closed (${transport.label}): $reason")
             val lasted = if (upAt > 0) " after ${(SystemClock.elapsedRealtime() - upAt) / 1000} s" else ""
             val dmg = if (damage.dropped > 0 || damage.lost > 0) " (${damage.dropped} damaged records dropped, ${damage.lost} never arrived)" else ""
-            if (transport is GattTransport) LinkLog.add("S8 v4: ${transport.stats()} pending=${queue.size} urgent=${prio.size}")
+            if (transport is GattTransport) LinkLog.add("S8 v5: ${transport.stats()} pending=${queue.size} urgent=${prio.size}")
             LinkLog.add("link down ($name, ${transport.label})$lasted: $reason$dmg")
             if (!wasUp) { transport.close(); return }
         }

@@ -86,8 +86,8 @@ class GattTransport internal constructor(
     private val notificationTimeoutMs: Long = 2_000,
     private val confirmed: Boolean = false,
 ) : Transport {
-    constructor(server: BluetoothGattServer, device: BluetoothDevice, tx: BluetoothGattCharacteristic) :
-        this(device.address, { bytes -> GattCompat.notify(server, device, tx, bytes, confirm = true) }, confirmed = true)
+    constructor(server: BluetoothGattServer, device: BluetoothDevice, tx: BluetoothGattCharacteristic, useIndications: Boolean) :
+        this(device.address, { bytes -> GattCompat.notify(server, device, tx, bytes, confirm = useIndications) }, confirmed = useIndications)
 
     override val label = "gatt"
     @Volatile var mtu = 23

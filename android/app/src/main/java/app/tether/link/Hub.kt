@@ -1515,7 +1515,12 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         fun resume() { paused = false; audioCtl.execute { reconcile() } }
 
         private fun codecFor(c: Connection): VoiceCodec = try {
-            if ("opus" in c.codecs && OpusCodec.available()) OpusCodec() else PcmuCodec()
+            if ("opus" in c.codecs && OpusCodec.available()) {
+                if (c.transport is GattTransport) {
+                    LinkLog.add("S8 v5: Opus 9600 CBR, MTU " + c.transport.mtu)
+                    OpusCodec(bitrate = 9600, variableRate = false)
+                } else OpusCodec()
+            } else PcmuCodec()
         } catch (t: Throwable) {
             Log.w(TAG, "opus init failed, using pcmu", t); PcmuCodec()
         }
