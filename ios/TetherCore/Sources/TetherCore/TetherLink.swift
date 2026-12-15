@@ -144,9 +144,11 @@ public final class TetherLink: NSObject {
         return id
     }
 
+    private var voice: LanVoice?
     public func sendAudio(_ frame: AudioFrame) {
         queue.async {
             guard self.state.isConnected, let session = self.session else { return }
+            if self.voice?.audio(frame.encoded()) == true { return }
             // Drop-late: if the transport is backed up by more than ~100 ms of audio, skip this frame.
             if self.outBuffer.count > 4096 || self.audioBacklog > 5 { return }
             guard let r = try? session.seal(channel: Proto.channelAudio, frame.encoded()) else { return }
@@ -286,6 +288,7 @@ public final class TetherLink: NSObject {
             i?.close(); o?.close()
         }
         channel = nil
+        voice = nil
         session = nil
         handshake = nil
         keys = nil
@@ -542,6 +545,7 @@ public final class TetherLink: NSObject {
             setupWatchdog?.cancel(); setupWatchdog = nil
             failures.removeAll()
             retryItem?.cancel(); retryItem = nil
+            if transport == "gatt" { sendNow("s8.voice", Empty()) }
             startKeepalive()
             return
         }
@@ -549,6 +553,15 @@ public final class TetherLink: NSObject {
         switch ch {
         case Proto.channelControl:
             let h = try Control.header(payload)
+            if h.t == "s8.offer" {
+                if let offer = try? Control.body(VoiceOffer.self, from: payload) {
+                    voice = LanVoice(offer, queue: queue, log: log) { [weak self] frame in
+                        guard let self else { return }
+                        self.delegate?.link(self, didReceiveAudio: frame)
+                    }
+                }
+                return
+            }
             if h.t == MsgType.ping {
                 if let b = try? Control.body(PingBody.self, from: payload) { sendNow(MsgType.pong, b, re: h.id) }
             } else if h.t == MsgType.pong, let b = try? Control.body(PingBody.self, from: payload) {

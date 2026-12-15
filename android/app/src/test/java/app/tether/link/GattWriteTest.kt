@@ -15,6 +15,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GattWriteTest {
+    @Test fun voicePackets() {
+        val a = VoiceBox(ByteArray(32))
+        val b = VoiceBox(ByteArray(32), 2)
+        val p = a.seal(byteArrayOf(3,4,5))
+        assertNull(a.open(p))
+        assertNull(b.open(p.clone().also { it[14] = (it[14].toInt() xor 1).toByte() }))
+        assertArrayEquals(byteArrayOf(3,4,5), b.open(p))
+        assertNull(b.open(p))
+        assertArrayEquals(byteArrayOf(0), a.open(b.seal(byteArrayOf(0))))
+    }
+
     @Test fun notifyDescriptor() {
         assertTrue(GattCompat.notificationsEnabled(byteArrayOf(1, 0)))
         for (v in listOf(null, byteArrayOf(), byteArrayOf(1), byteArrayOf(2, 0), byteArrayOf(0, 0), byteArrayOf(1, 1)))

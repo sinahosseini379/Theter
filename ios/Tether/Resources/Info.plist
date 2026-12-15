@@ -41,6 +41,8 @@
 	<true/>
 	<key>TetherCommunicationNotifications</key>
 	<string>$(TETHER_COMM_NOTIFICATIONS)</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Send encrypted call audio to and from your paired Android phone over the local network.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Tether connects to your Android phone over Bluetooth to bring its calls and messages to this iPhone.</string>
 	<key>NSContactsUsageDescription</key>

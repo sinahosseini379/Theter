@@ -103,9 +103,21 @@ class Connection(val transport: Transport, private val keys: Keys, private val l
     }
 
     /** Audio is dropped when the link is backed up (> 60 ms old at send time). */
+    @Volatile private var voice: LanVoice? = null
+    val lanReady get() = voice?.ready == true
+    @Synchronized private fun requestVoice() {
+        if (voice == null && isUp && transport is GattTransport) {
+            voice = LanVoice(this) { onVoice(it) }.also { it.start() }
+        }
+    }
+    @Synchronized private fun onVoice(frame: ByteArray) {
+        if (isUp) listener.onAudio(this, frame)
+    }
+
     fun sendAudio(frame: ByteArray) {
         if (state != State.UP) return
         if (transport is GattTransport) lastGATTFrameAt = SystemClock.elapsedRealtime()
+        if (voice?.audio(frame) == true) return
         // Never let audio pile up: drop the oldest audio frame (it is the stalest), never a call event or record.
         if (prio.size > (if (transport is GattTransport) 1 else 25)) prio.firstOrNull { it.audio }?.let { if (prio.remove(it)) audioDelay.droppedOverflow() }
         prio.put(Item(Proto.CH_AUDIO, frame, true))
@@ -217,7 +229,7 @@ class Connection(val transport: Transport, private val keys: Keys, private val l
 
     private fun dispatch(ch: Int, payload: ByteArray) {
         when (ch) {
-            Proto.CH_CONTROL -> listener.onMessage(this, Message.parse(payload))
+            Proto.CH_CONTROL -> { val m = Message.parse(payload); if (m.t == "s8.voice") requestVoice() else listener.onMessage(this, m) }
             Proto.CH_AUDIO -> listener.onAudio(this, payload)
             else -> Log.w(TAG, "unknown channel $ch")
         }
@@ -285,10 +297,11 @@ class Connection(val transport: Transport, private val keys: Keys, private val l
             if (state == State.CLOSED) return
             val wasUp = state == State.UP
             state = State.CLOSED
+            voice?.close(); voice = null
             Log.i(TAG, "link closed (${transport.label}): $reason")
             val lasted = if (upAt > 0) " after ${(SystemClock.elapsedRealtime() - upAt) / 1000} s" else ""
             val dmg = if (damage.dropped > 0 || damage.lost > 0) " (${damage.dropped} damaged records dropped, ${damage.lost} never arrived)" else ""
-            if (transport is GattTransport) LinkLog.add("S8 v5: ${transport.stats()} pending=${queue.size} urgent=${prio.size}")
+            if (transport is GattTransport) LinkLog.add("S8 v6: ${transport.stats()} pending=${queue.size} urgent=${prio.size}")
             LinkLog.add("link down ($name, ${transport.label})$lasted: $reason$dmg")
             if (!wasUp) { transport.close(); return }
         }

@@ -77,7 +77,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
     @Synchronized fun start() {
         if (running || !enabled) return
         running = true
-        LinkLog.add("S8 Classic v5: adaptive GATT TX, no outgoing LE")
+        LinkLog.add("S8 Classic v6: adaptive GATT TX, no outgoing LE")
         try {
             // L2CAP channels need Android 10; Android 8 and 9 link over GATT only (the PSM read answers empty).
             if (Build.VERSION.SDK_INT >= 29 && !noL2cap(ctx)) startL2cap()
@@ -351,7 +351,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         gattPipes.remove(device.address)?.close()
         val t = GattTransport(s, device, txChar!!, txSubscribers[device.address] == true)
         t.mtu = mtus[device.address] ?: 23
-        LinkLog.add("S8 v5: GATT start MTU " + t.mtu)
+        LinkLog.add("S8 v6: GATT start MTU " + t.mtu)
         val usingLe = device.address in leLinks
         pipeOnLe[device.address] = usingLe
         LinkLog.add(if (usingLe) "S8 Classic: GATT with LE present" else "S8 Classic: GATT without observed LE")
@@ -427,7 +427,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
             } else if (descriptor.uuid == CCCD && descriptor.characteristic.uuid == TX_CHAR) {
                 val confirmed = GattCompat.indicationsEnabled(value)
                 val on = confirmed || GattCompat.notificationsEnabled(value)
-                if (on) LinkLog.add("S8 v5: TX " + if (confirmed) "indications" else "notifications")
+                if (on) LinkLog.add("S8 v6: TX " + if (confirmed) "indications" else "notifications")
                 // A (re)subscription always starts a fresh pipe: the central is setting up a new session.
                 if (on) { txSubscribers[device.address] = confirmed; openPipe(s, device) }
                 else { txSubscribers.remove(device.address); gattPipes.remove(device.address)?.close() }
