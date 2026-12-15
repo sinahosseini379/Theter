@@ -57,7 +57,7 @@ public final class TetherLink: NSObject {
 
     private func startTCP() {
         guard isPaired else { state = .unpaired; return }
-        guard !hosts.isEmpty else { state = .searching; log("S8 v9: scan the network QR"); return }
+        guard !hosts.isEmpty else { state = .searching; log("S8 v10: scan the network QR"); return }
         guard tcp == nil else { return }
         let host = hosts[index % hosts.count]
         guard PairingCode.privateHost(host), let ip = IPv4Address(host) else { return }
@@ -73,7 +73,7 @@ public final class TetherLink: NSObject {
         tcp = c
         settingUp = true
         state = .connecting
-        log("S8 v9: TCP route \(index % hosts.count + 1)/\(hosts.count)")
+        log("S8 v10: TCP route \(index % hosts.count + 1)/\(hosts.count)")
         c.stateUpdateHandler = { [weak self,weak c] status in
             guard let self, let c, self.tcp === c else { return }
             switch status {
@@ -82,7 +82,7 @@ public final class TetherLink: NSObject {
                 self.readTCP(c)
                 self.openTransport("tcp")
             case .failed(let e): self.failAndRetry("TCP failed: " + e.localizedDescription)
-            case .waiting(let e): self.log("S8 v9: TCP waiting " + e.localizedDescription)
+            case .waiting(let e): self.log("S8 v10: TCP waiting " + e.localizedDescription)
             default: break
             }
         }
@@ -160,7 +160,7 @@ public final class TetherLink: NSObject {
     ///   - store: Where the link keeps its identity and the paired phone.
     ///   - restoreID: CoreBluetooth state-restoration identifier (iOS background relaunch).
     ///   - queue: The queue all link work and every delegate call runs on.
-    public init(store: IdentityStore, restoreID: String? = nil, queue: DispatchQueue = DispatchQueue(label: "tether.link")) {
+    public init(store: IdentityStore, restoreID: String? = nil, queue: DispatchQueue = DispatchQueue(label: "tether.link", qos: .userInitiated)) {
         self.store = store
         self.queue = queue
         super.init()
@@ -497,7 +497,7 @@ public final class TetherLink: NSObject {
         setupWatchdog?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self, !self.state.isConnected, self.peripheral?.state == .connected else { return }
-            self.log("S8 v9: timeout at " + self.setupStep)
+            self.log("S8 v10: timeout at " + self.setupStep)
             self.directNext = !self.directAttempt
             self.failAndRetry("setup timed out")
         }
@@ -555,7 +555,7 @@ public final class TetherLink: NSObject {
         handshake = hs
         state = .handshaking
         setupStep = "HELLO"
-        log("S8 v9: sending HELLO over " + name)
+        log("S8 v10: sending HELLO over " + name)
         write(hs.hello().encoded())
     }
 
@@ -659,7 +659,7 @@ public final class TetherLink: NSObject {
                 throw HandshakeError.rejected(reason)
             }
             setupStep = "FINISH"
-            log("S8 v9: HELLO reply received")
+            log("S8 v10: HELLO reply received")
             let (s, fin) = try hs.receive(r)
             keys = hs.keys
             session = s
@@ -970,7 +970,7 @@ extension TetherLink: CBPeripheralDelegate {
         if L2capUpgrade.worthRetrying(why) { l2capOpenFailed = true }
         resettingTX = directAttempt && tx.isNotifying
         setupStep = resettingTX ? "TX reset" : "TX subscribe"
-        log("S8 v9: " + setupStep)
+        log("S8 v10: " + setupStep)
         p.setNotifyValue(!resettingTX, for: tx)
     }
 
@@ -996,7 +996,7 @@ extension TetherLink: CBPeripheralDelegate {
             failAndRetry("RX write: " + error.localizedDescription)
             return
         }
-        if outBuffer.isEmpty && handshake != nil { log("S8 v9: acknowledged " + setupStep) }
+        if outBuffer.isEmpty && handshake != nil { log("S8 v10: acknowledged " + setupStep) }
         flush()
     }
 

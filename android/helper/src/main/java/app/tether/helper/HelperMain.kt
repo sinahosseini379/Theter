@@ -452,6 +452,9 @@ object HelperMain {
                     stats.openWaitMs = System.currentTimeMillis() - t0
                     // What the capture buffered while the inject side was still being refused is stale (and overran
                     // its buffer: a 55 ms standing backlog and a slow capture clock on the test line, 2026-11-25).
+                    if (localMuted && !testLine && cap != null && inj == null && fwd?.on != true) {
+                        localNote += CallAudio.quietS8Output()
+                    }
                     cap?.drain(rate)
                     startStreams(rate, gen)
                     pathsOpen = true

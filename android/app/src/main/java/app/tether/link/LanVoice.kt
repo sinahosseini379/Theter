@@ -53,13 +53,15 @@ internal class LanVoice(private val owner: Connection, private val receive: (Byt
                     .sortedBy { when { it.name.startsWith("wlan") -> 2; it.name.startsWith("bt") || it.name.startsWith("bnep") -> 1; else -> 0 } }
                 val tcp = owner.transport as? PanTransport
                 val ip = tcp?.local ?: candidates.flatMap { it.inetAddresses.toList() }.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }
-                if (ip == null) { LinkLog.add("S8 v9: no private Wi-Fi or PAN address"); return@Thread }
+                if (ip == null) { LinkLog.add("S8 v10: no private Wi-Fi or PAN address"); return@Thread }
                 val s = DatagramSocket(0, ip)
                 udp = s
+                // DSCP EF is a hint. Continue if the network ignores or rejects it.
+                runCatching { s.trafficClass = 0xb8 }
                 if (!owner.isUp) return@Thread
                 owner.sendUrgent(Message("s8.offer", JSONObject().put("ip", ip.hostAddress).put("port", s.localPort)
                     .put("key", Base64.encodeToString(key, Base64.NO_WRAP))))
-                LinkLog.add("S8 v9: UDP offered on " + NetworkInterface.getByInetAddress(ip)?.name)
+                LinkLog.add("S8 v10: UDP offered on " + NetworkInterface.getByInetAddress(ip)?.name)
                 val buf = ByteArray(1501)
                 while (owner.isUp && !s.isClosed) {
                     val p = DatagramPacket(buf, buf.size)
@@ -69,7 +71,7 @@ internal class LanVoice(private val owner: Connection, private val receive: (Byt
                     when (data[0].toInt()) {
                         0 -> sendPacket(byteArrayOf(1), p.socketAddress)
                         2, 3 -> {
-                            if (!ready) LinkLog.add("S8 v9: authenticated UDP ready")
+                            if (!ready) LinkLog.add("S8 v10: authenticated UDP ready")
                             remote = p.socketAddress
                             seen = SystemClock.elapsedRealtime()
                             if (data[0].toInt() == 3 && data.size > 3 && owner.isUp) receive(data.copyOfRange(1, data.size))
@@ -77,7 +79,7 @@ internal class LanVoice(private val owner: Connection, private val receive: (Byt
                     }
                 }
             } catch (e: Exception) {
-                if (owner.isUp) LinkLog.add("S8 v9: UDP stopped " + e.javaClass.simpleName)
+                if (owner.isUp) LinkLog.add("S8 v10: UDP stopped " + e.javaClass.simpleName)
             } finally { close() }
         }, "s8-voice").apply { isDaemon = true; start() }
     }

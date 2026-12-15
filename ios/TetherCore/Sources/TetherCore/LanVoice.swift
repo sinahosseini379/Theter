@@ -19,12 +19,12 @@ final class LanVoice {
     var calling = false {
         didSet {
             guard calling != oldValue else { return }
-            if calling { count = 0 } else { log("S8 v9: received \(count) UDP audio packets") }
+            if calling { count = 0 } else { log("S8 v10: received \(count) UDP audio packets") }
             schedule()
         }
     }
     private func schedule() {
-        timer?.schedule(deadline: .now(), repeating: .milliseconds(calling ? 120 : 1000), leeway: .milliseconds(10))
+        timer?.schedule(deadline: .now(), repeating: .milliseconds(calling ? 30 : 1000), leeway: .milliseconds(calling ? 3 : 10))
     }
     private let key: SymmetricKey
     private var tx: UInt64 = 0
@@ -85,7 +85,7 @@ final class LanVoice {
         timer?.cancel()
         timer = nil
         attempts = min(5, attempts + 1)
-        if attempts == 1 { log("S8 v9: UDP retry, TCP fallback") }
+        if attempts == 1 { log("S8 v10: UDP retry, TCP fallback") }
         queue.asyncAfter(deadline: .now() + (calling ? 0.5 : Double(attempts))) { [weak self] in self?.connect() }
     }
     deinit { timer?.cancel(); connection?.cancel() }
@@ -117,13 +117,13 @@ final class LanVoice {
               let body = try? AES.GCM.open(box, using: key) else { return }
         rx = counter
         if body.first == 1 {
-            if !ready { log("S8 v9: authenticated UDP ready") }
+            if !ready { log("S8 v10: authenticated UDP ready") }
             attempts = 0
             heard = ProcessInfo.processInfo.systemUptime
             send(Data([2]))
         } else if body.first == 3, let audio = AudioFrame.parse(Data(body.dropFirst())) {
             count += 1
-            if count == 1 { log("S8 v9: UDP audio arriving") }
+            if count == 1 { log("S8 v10: UDP audio arriving") }
             frame(audio)
         }
     }

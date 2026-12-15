@@ -119,7 +119,7 @@ public final class PlayoutBuffer: @unchecked Sendable {
         self.rate = Int(rate)
         self.hiPercentile = hiPercentile
         minTarget = Int(rate * 0.03)   // 30 ms
-        maxTarget = Int(rate * 0.12)   // 120 ms
+        maxTarget = Int(rate * (burstMode ? 0.18 : 0.12))
         target = Int(rate * (burstMode ? 0.08 : 0.04))
         jitterFloor = Int(rate * 0.03)
         delays = [Double](repeating: 0, count: 500)
@@ -208,7 +208,7 @@ public final class PlayoutBuffer: @unchecked Sendable {
         // audio. Below it nothing is cut from speech: the listener already waited through the stall, and every word
         // still comes, a little late; the delay goes again in the next pauses (quiet frames written short, above).
         var cut = 0
-        let ceiling = burstMode ? max(tgt + rate / 10, rate / 5) : max(tgt + maxTarget, maxBacklog)
+        let ceiling = burstMode ? max(tgt + rate / 4, rate * 2 / 5) : max(tgt + maxTarget, maxBacklog)
         if live > ceiling { cut = live - ceiling; ring.skip(cut); skip += cut; live = ceiling }
         lock.lock()
         if !primed && live >= tgt { primed = true }

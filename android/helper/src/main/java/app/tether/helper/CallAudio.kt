@@ -754,10 +754,24 @@ object CallAudio {
      * Mutes / restores the phone's own earpiece ([muted]) and, with [mic], its microphone through the vendor's own key
      * (see [Silence]; where the vendor has none, the app mutes it through Telecom). [mic] is ignored without [muted].
      */
+    // Called with audioLock held only for downlink-only S8 calls after routing settles.
+    fun quietS8Output(): String {
+        if (Build.MODEL != "SM-G950F" || silence != Silence.SAMSUNG || headsetConnected()) return ""
+        return runCatching {
+            am.setParameters("l_voice_rx_control_mode=1")
+            val stream = AudioManager.STREAM_VOICE_CALL
+            if (!am.isStreamMute(stream)) muteVoiceStream(true)
+            ", S8 output mute=" + am.isStreamMute(stream)
+        }.getOrElse { ", S8 mute unavailable" }
+    }
+
     fun localCallAudio(muted: Boolean, mic: Boolean, errors: org.json.JSONArray): Local {
         val v = if (muted) "1" else "0"
         val m = if (muted && mic) "1" else "0"
         val mode = silence
+        if (!muted && mode == Silence.SAMSUNG && streamMuted) {
+            runCatching { muteVoiceStream(false) }.onFailure { errors.put("S8 restore: " + describe(it)) }
+        }
         return try {
             when (mode) {
                 Silence.SAMSUNG -> {
