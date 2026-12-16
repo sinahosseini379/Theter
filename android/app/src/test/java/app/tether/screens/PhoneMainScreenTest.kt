@@ -60,6 +60,7 @@ class PhoneMainScreenTest {
         shadowOf(app).grantPermissions(
             Manifest.permission.BLUETOOTH_CONNECT,
             Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_SCAN,
             Manifest.permission.POST_NOTIFICATIONS,
             Manifest.permission.READ_SMS,
             Manifest.permission.RECEIVE_SMS,

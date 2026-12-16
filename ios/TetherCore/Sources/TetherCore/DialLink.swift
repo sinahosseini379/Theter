@@ -98,3 +98,14 @@ public enum DialLink {
         return nil
     }
 }
+
+public enum MessageRecipient {
+    public static func number(_ address: String) -> String? {
+        guard address.count <= 48,
+              address.allSatisfy({ "+0123456789.-".contains($0) }) else { return nil }
+        let n = address.filter { $0 != "-" && $0 != "." }
+        let digits = n.hasPrefix("+") ? n.dropFirst() : n[...]
+        guard (1...20).contains(digits.count), digits.allSatisfy({ $0.isNumber }) else { return nil }
+        return n
+    }
+}

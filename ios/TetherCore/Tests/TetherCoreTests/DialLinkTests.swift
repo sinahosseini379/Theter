@@ -55,3 +55,12 @@ final class DialLinkTests: XCTestCase {
         XCTAssertNil(DialLink.findNumber(in: ""))
     }
 }
+
+final class MessageRecipientTests: XCTestCase {
+    func testOnlyRecipient() {
+        XCTAssertEqual(MessageRecipient.number("+98-912.123"), "+98912123")
+        for input in ["", "+", "1+2", "12?body=Hi", "12&3", "1,2", "12\n", "12;3", "*123#"] {
+            XCTAssertNil(MessageRecipient.number(input))
+        }
+    }
+}

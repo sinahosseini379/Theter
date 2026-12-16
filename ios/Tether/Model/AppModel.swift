@@ -1,3 +1,4 @@
+import Contacts
 import Foundation
 import Perception
 import TetherCore
@@ -87,6 +88,11 @@ final class AppModel {
     @PerceptionIgnored lazy var calls = CallController(model: self)
     @PerceptionIgnored lazy var audio = CallAudio(model: self, link: link)
 
+    var callKitNote: String = "هنوز تماسی ثبت نشده"
+    var wakeNote: String = "در حال بررسی"
+    var refreshNote: String = "در حال بررسی"
+    var displayNote: String = "در حال بررسی"
+    @PerceptionIgnored var lastPhoneReport = Date.distantPast
     private(set) var linkState: TetherLink.State = .unpaired
     private(set) var data: Snapshot
     var status: StatusBody? { data.lastStatus }
@@ -161,6 +167,9 @@ final class AppModel {
         link = TetherLink(store: identity, restoreID: "app.tether.central")
         extensionPort = LinkExtensionPort(link: link)
         link.delegate = LinkBridge.shared
+        link.onWakeStatus = { [weak self] note in
+            Task { @MainActor in self?.wakeNote = note }
+        }
         link.log = { msg in NSLog("[link] %@", msg); LinkJournal.shared.add(msg) }
         rebuildIndex()
         registerExtensions()
@@ -234,7 +243,49 @@ final class AppModel {
         return data.sms.last(where: { PhoneNumber.matchKey($0.addr) == key })?.thread
     }
 
-    func name(for number: String) -> String? { nameIndex[PhoneNumber.matchKey(number)] }
+    // Local identifiers and names never enter Store, sync, or the Android contact mirror.
+    private(set) var localPeople: [ImportContact] = []
+    private var localNames: [String: String] = [:]
+    private(set) var contactsIssue: String?
+    @PerceptionIgnored private var contactGeneration = 0
+
+    func reloadLocalPeople(prompt: Bool = false) async {
+        guard !Self.runningTests, !Self.demoMode else { return }
+        contactGeneration += 1
+        let generation = contactGeneration
+        if prompt && CNContactStore.authorizationStatus(for: .contacts) == .notDetermined {
+            _ = try? await CNContactStore().requestAccess(for: .contacts)
+        }
+        guard generation == contactGeneration else { return }
+        let status = CNContactStore.authorizationStatus(for: .contacts)
+        if status == .notDetermined || status == .denied || status == .restricted {
+            localPeople = []
+            localNames = [:]
+            contactsIssue = status == .notDetermined ? nil : String(localized: "Allow Contacts access in Settings")
+            return
+        }
+        do {
+            let people = try await Task.detached(priority: .userInitiated) { try ContactImport.readFromThisPhone() }.value
+            guard generation == contactGeneration else { return }
+            var names: [String: String] = [:]
+            for person in people where !person.name.isEmpty {
+                for phone in person.phones {
+                    let key = PhoneNumber.matchKey(phone.n)
+                    if !key.isEmpty { names[key] = person.name }
+                }
+            }
+            localNames = names
+            localPeople = people
+            contactsIssue = nil
+        } catch {
+            guard generation == contactGeneration else { return }
+            localNames = [:]
+            localPeople = []
+            contactsIssue = error.localizedDescription
+        }
+    }
+
+    func name(for number: String) -> String? { localNames[PhoneNumber.matchKey(number)] ?? nameIndex[PhoneNumber.matchKey(number)] }
     func photo(for number: String) -> String? { photoIndex[PhoneNumber.matchKey(number)] }
     /// A contact's name, else the number in a left-to-right isolate (so "+98…" keeps its plus sign in Persian layout).
     func displayName(_ number: String) -> String { name(for: number) ?? (number.isEmpty ? String(localized: "Unknown") : "\u{2066}\(formatted(number))\u{2069}") }
@@ -768,6 +819,10 @@ final class AppModel {
         if AppModel.demoLinked { return }   // the demo's link stays up whatever the simulator's Bluetooth says
         let wasConnected = linkState.isConnected
         linkState = s
+        defer { refreshPhoneDisplay() }
+        if !Self.runningTests && (s == .unpaired || (s.isConnected && !wasConnected)) {
+            PhoneRefresh.schedule(self)
+        }
         AppEvents.shared.add("link state: \(s.reportName)")
         if case .connected(let t) = s { extensionPort.transport = t }
         if s.isConnected && !wasConnected {
@@ -810,7 +865,11 @@ final class AppModel {
                 // Kept in memory; saved with the next real change (a full snapshot write per status was wasted).
                 data.lastStatus = try Control.body(StatusBody.self, from: payload)
                 hasLiveStatus = true
+                lastPhoneReport = Date()
+                refreshPhoneDisplay()
                 extensions.peerCaps(data.lastStatus?.caps)   // absent (older Android builds): no extensions
+            case MsgType.pong:
+                refreshPhoneDisplay(heartbeat: true)
             case MsgType.smsBatch:
                 let b = try Control.body(SmsBatch.self, from: payload)
                 let recent = Int64(Date().addingTimeInterval(-6 * 3600).timeIntervalSince1970 * 1000)
@@ -996,7 +1055,7 @@ final class AppModel {
         debugAutoAnswer(c)
         #endif
         // An answered or outgoing call brings the call screen up when the app is in front.
-        if !c.isEnded && c.state != "ringing" && callScreen != nil && !showCallScreen && !callScreenDismissed { showCallScreen = true }
+        if !CallController.compactCalls && !c.isEnded && c.state != "ringing" && callScreen != nil && !showCallScreen && !callScreenDismissed { showCallScreen = true }
     }
 
     /// The user minimised the call screen for this call (a banner lets them return).

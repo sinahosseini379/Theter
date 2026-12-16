@@ -354,7 +354,7 @@ struct ReturnToCallBanner: View {
     var body: some View { WithPerceptionTracking { bodyContent } }
 
     @ViewBuilder private var bodyContent: some View {
-        if let call = model.callScreen, !model.showCallScreen, call.state != "ended" {
+        if let call = model.callScreen, !model.showCallScreen, call.state != "ended", call.state != "ringing" {
             Button {
                 model.callScreenDismissed = false
                 model.showCallScreen = true

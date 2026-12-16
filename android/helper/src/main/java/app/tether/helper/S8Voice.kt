@@ -10,6 +10,11 @@ import java.io.File
 object S8Voice {
     private val marker = File("/data/local/tmp/tether-s8-spectro-v14")
     private val second = Switch.SECOND
+    fun stableChecks(previous: Int, routed: Boolean) = if (routed) minOf(3, previous + 1) else 0
+
+    fun needsFallback(event: PathWatch.Event) =
+        event == PathWatch.Event.UP_STUCK || event == PathWatch.Event.DOWN_NOTHING
+
     fun eligible(optIn: Boolean, active: Boolean, ours: Boolean, headphones: Boolean,
                  first: State, second: State): Boolean =
         optIn && active && ours && headphones && first == State.OFF && second == State.OFF

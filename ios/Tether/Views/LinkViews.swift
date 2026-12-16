@@ -5,6 +5,9 @@ import TetherCore
 
 struct LinkView: View {
     @Environment(\.appModel) private var model
+    @AppStorage(CallController.compactKey) private var compactCalls = true
+    @AppStorage("s8.notice.v23") private var notice = true
+    @AppStorage("s8.live") private var liveDisplay = true
     @State private var scanning = false
     @State private var confirmUnpair = false
     @State private var reporting = false
@@ -20,7 +23,7 @@ struct LinkView: View {
             List {
                 Section("S8 • TCP / UDP") {
                     Button { scanning = true } label: { Label("اسکن کد اتصال S8", systemImage: "qrcode.viewfinder") }
-                    if !model.linkState.isConnected {
+                    if !model.isPaired {
                         Text("هر دو گوشی را به یک وای‌فای وصل کن و «وای‌فای مشترک» را در صفحهٔ جفت‌سازی سامسونگ روشن کن، یا از هات‌اسپات یا تترینگ بلوتوث استفاده کن. وقتی آدرس TCP ظاهر شد، کد را اسکن کن.")
                             .font(.footnote)
                     }
@@ -36,7 +39,7 @@ struct LinkView: View {
                                 Text(model.peerName).font(.headline)
                                 Text(stateLine).font(.subheadline).foregroundStyle(.secondary)
                                 if model.linkState == .searching {
-                                    Text("اگر آدرس شبکه عوض شده، کد جدید S8 را اسکن کن.")
+                                    Text("در حال پیدا کردن سامسونگ روی شبکهٔ جدید. وای‌فای و بلوتوث هر دو گوشی را بررسی کن.")
                                         .font(.footnote)
                                         .foregroundStyle(.secondary)
                                 }
@@ -55,9 +58,31 @@ struct LinkView: View {
                         .accessibilityIdentifier("link.firstCall")
                     }
 
-                    Section {
+                    Section("صفحهٔ قفل و پس‌زمینه") {
+                        LabeledContent("بلوتوث پس‌زمینه", value: model.wakeNote)
+                        LabeledContent("Background App Refresh", value: model.refreshNote)
+                            .onAppear { PhoneRefresh.schedule(model); model.refreshPhoneDisplay() }
+                        Button("تنظیمات برنامه در آیفون") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                        }
+                        if #available(iOS 16.2, *) {
+                            Toggle("نمایش وضعیت سامسونگ روی صفحهٔ قفل", isOn: $liveDisplay)
+                                .onChangeCompat(of: liveDisplay) { _ in model.refreshPhoneDisplay() }
+                            Text(model.displayNote).font(.footnote)
+                            Toggle("اعلان بی‌صدا بدون Dynamic Island", isOn: $notice)
+                                .disabled(!liveDisplay)
+                                .onChangeCompat(of: notice) { _ in model.refreshPhoneDisplay() }
+                            if liveDisplay {
+                                Button("بررسی و به‌روزرسانی وضعیت") {
+                                    model.link.appBecameActive()
+                                    model.send("s8.refresh", Empty())
+                                    model.refreshPhoneDisplay(force: true)
+                                    PhoneRefresh.schedule(model)
+                                }
+                            }
+                        }
                         Label {
-                            Text("در حالت شبکه، آیفون ممکن است برنامه را در پس‌زمینه متوقف کند. برای دریافت مطمئن‌تر تماس، برنامه را باز نگه دار.")
+                            Text("برای اتصال مجدد و دریافت رویدادها در پس‌زمینه، بلوتوث هر دو گوشی را روشن کن و برنامه را از فهرست برنامه‌ها نبند. iOS ممکن است دریافت رویدادها را به تأخیر بیندازد.")
                                 .font(.footnote)
                         } icon: {
                             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
@@ -65,6 +90,30 @@ struct LinkView: View {
                     }
                 }
 
+                Section("تماس با آیفون") {
+                    Toggle("کنترل تماس با رابط سیستم", isOn: $compactCalls)
+                    Text("تماس‌ها از CallKit می‌گذرند. با روشن بودن این گزینه، صفحهٔ اختصاصی خودکار باز نمی‌شود. برای دسترسی به آن روی نوار سبز تماس بزن.")
+                        .font(.footnote)
+                    LabeledContent("CallKit", value: model.callKitNote)
+                    if #available(iOS 18.2, *) {
+                        if Signing.messagingAllowed == false {
+                            Text("پروفایل نصب مجوز Default Messaging App ندارد.")
+                                .font(.footnote).foregroundStyle(.orange)
+                        }
+                        if Signing.callingAllowed == false {
+                            Text("پروفایل نصب این نسخه مجوز Default Calling App ندارد. برای نمایش در فهرست تماس باید با پروفایل دارای این مجوز امضا شود.")
+                                .font(.footnote).foregroundStyle(.orange)
+                        }
+                        if #available(iOS 18.3, *) {
+                            Button("انتخاب برنامهٔ پیش‌فرض تماس و پیام") {
+                                if let url = URL(string: UIApplication.openDefaultApplicationsSettingsURLString) {
+                                    UIApplication.shared.open(url)
+                                }
+                            }
+                        }
+                        Text("Settings → Apps → Default Apps → Calling / Messaging → Phone").font(.footnote)
+                    } else { Text("انتخاب برنامهٔ تماس از iOS 18.2 در دسترس است.") }
+                }
                 SigningSection()
 
                 if let s = model.status {

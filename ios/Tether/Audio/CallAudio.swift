@@ -34,6 +34,7 @@ final class OpusCoder: VoiceCoder {
     /// libopus decoder when available: the same packets, plus packet-loss concealment that continues the voice
     /// (AudioToolbox has none). AudioToolbox decodes only if libopus cannot start.
     private let lib: LibOpusDecoder?
+    private let speechEncoder: LibOpusEncoder?
 
     init?(rate: Double = 16000, bitrate: Int = 32000) {
         self.rate = rate
@@ -47,9 +48,15 @@ final class OpusCoder: VoiceCoder {
         enc.bitRate = bitrate
         pcmFormat = pcm; opusFormat = opus; encoder = enc; decoder = dec
         lib = LibOpusDecoder(rate: Int(rate))
+        // Preserve the constrained GATT budget. LAN speech uses one native Opus packet per frame.
+        speechEncoder = bitrate >= 32000 ? LibOpusEncoder(rate: Int(rate), bitrate: bitrate, complexity: 10) : nil
     }
 
     func encode(_ pcm: [Int16]) -> Data? {
+        if let speechEncoder {
+            let packet = speechEncoder.encode(pcm)
+            if !packet.isEmpty { return packet }
+        }
         guard !pcm.isEmpty, let buf = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: AVAudioFrameCount(pcm.count)) else { return nil }
         buf.frameLength = AVAudioFrameCount(pcm.count)
         pcm.withUnsafeBufferPointer { buf.int16ChannelData![0].update(from: $0.baseAddress!, count: pcm.count) }
@@ -351,6 +358,7 @@ final class CallAudio: @unchecked Sendable {
         guard let mono = AVAudioFormat(standardFormatWithSampleRate: inFormat.sampleRate, channels: 1) else { return }
         captureMono = mono
         captureConverter = AVAudioConverter(from: mono, to: codecFormat)
+        captureConverter?.sampleRateConverterQuality = AVAudioQuality.max.rawValue
         captureRing = SampleRing(capacity: Int(inFormat.sampleRate))
 
         // Playback: the render thread pulls straight from the playout buffer (no scheduled backlog).

@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.tether.blechecklocal" android:versionCode="1">
+ <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36"/>
+ <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>
+ <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+ <application android:allowBackup="false" android:label="BLECheck"><activity android:name=".Check" android:exported="true"/></application>
+</manifest>

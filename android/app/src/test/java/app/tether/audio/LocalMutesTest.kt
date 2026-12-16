@@ -2,6 +2,7 @@ package app.tether.audio
 
 import app.tether.helper.CallAudio
 import app.tether.helper.S8Voice
+import app.tether.helper.PathWatch
 import app.tether.helper.CallForward.State
 import app.tether.helper.S8Receiver
 import app.tether.helper.S8Receiver.Action
@@ -17,6 +18,32 @@ import org.junit.Test
 
 /** Which of the phone's own mutes a bridged call uses (issue #2: a muted uplink on a Galaxy Z Fold 6). */
 class LocalMutesTest {
+    @Test fun s8MuteOnlyWhenBridgedOnLocalOrOwnedVirtualOutput() {
+        assertTrue(CallAudio.s8OutputEligible(true,true,false,true,false,false))
+        assertTrue(CallAudio.s8OutputEligible(true,true,false,false,false,true))
+        assertFalse(CallAudio.s8OutputEligible(false,true,false,true,false,false))
+        assertFalse(CallAudio.s8OutputEligible(true,false,false,true,false,false))
+        assertFalse(CallAudio.s8OutputEligible(true,true,true,false,false,true))
+        assertFalse(CallAudio.s8OutputEligible(true,true,false,false,true,false))
+    }
+    @Test fun s8PreservesExistingMuteAndReleasesItsOwn() {
+        assertEquals(OutputAction.KEEP, CallAudio.outputAction(true,true,false))
+        assertEquals(OutputAction.KEEP, CallAudio.outputAction(false,true,false))
+        assertEquals(OutputAction.RESTORE, CallAudio.outputAction(false,true,true))
+    }
+    @Test fun s8NeedsThreeConsecutiveRouteChecks() {
+        var stable = 0
+        for (routed in listOf(true, true, false, true, true)) stable = S8Voice.stableChecks(stable, routed)
+        assertEquals(2, stable)
+        assertEquals(3, S8Voice.stableChecks(stable, true))
+    }
+
+    @Test fun s8FallsBackOnStalledPcmButNotSilence() {
+        assertTrue(S8Voice.needsFallback(PathWatch.Event.DOWN_NOTHING))
+        assertTrue(S8Voice.needsFallback(PathWatch.Event.UP_STUCK))
+        assertFalse(S8Voice.needsFallback(PathWatch.Event.DOWN_ZEROS))
+    }
+
     @Test fun secondOnlyOnOwnedActiveRoute() {
         assertTrue(S8Voice.eligible(true,true,true,true,State.OFF,State.OFF))
         for (i in 0..3) assertFalse(S8Voice.eligible(i!=0,i!=1,i!=2,i!=3,State.OFF,State.OFF))

@@ -42,6 +42,8 @@ tools/private-patterns.txt
 /s8/assets.plist
 /s8/*/sim
 /s8/test9/qr.txt
+/s8/test9/routes.bin
+/s8/test9/paired.txt
 /s8/test9/client
 /s8/test9/Util.swift
 /s8/test9/LanVoice.swift

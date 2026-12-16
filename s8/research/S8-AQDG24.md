@@ -1,0 +1,5 @@
+# Tether S8 – AQDG 24h
+
+The trial started on December 16, 2026 at 22:31:51 Tehran time. The device deadline is December 17 at 22:31:51 (1797534111). Verified HCI revision 0xd2 at 22:32:03 and after revoking Shell root. The stock revision is 0x195. Only use this package with the previously verified SM-G950F Semco E32, incremental 1793040088. The archived 2017 firmware has no independently verified Samsung signature.
+
+KernelSU module tether_s8_aqdg24 uses a temporary bind mount. Check status.log and events.log in /data/adb/modules/tether_s8_aqdg24 before removing. Filtered event collection verified at 22:34:44. The logger can miss events when suspended or restarted. The trial is designed to unmount and reload stock after expiration, waiting for idle audio before restarting an enabled adapter. Sleep or service termination may delay rollback. To stop early use Action in the module. To remove use Remove and reboot. If rollback is uncertain disable the module and reboot. Reinstalling resets the clock.

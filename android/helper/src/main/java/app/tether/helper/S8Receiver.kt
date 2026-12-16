@@ -17,6 +17,18 @@ object S8Receiver {
     private var since = 0L
     private const val HP = AudioDeviceInfo.TYPE_WIRED_HEADPHONES
 
+    private const val LEASE = "/data/local/tmp/phone-s8-receiver.lease"
+    fun refreshLease() {
+        runCatching {
+            val flags = android.system.OsConstants.O_CREAT or android.system.OsConstants.O_WRONLY or
+                android.system.OsConstants.O_NOFOLLOW or android.system.OsConstants.O_EXCL
+            File("$LEASE.new").delete()
+            android.system.Os.close(android.system.Os.open("$LEASE.new", flags, 384))
+            android.system.Os.rename("$LEASE.new", LEASE)
+        }
+    }
+    fun releaseLease() { runCatching { File(LEASE).delete() } }
+
     enum class Action { CONNECT, KEEP, RELEASE }
     fun decide(ours: Boolean, attempted: Boolean, eligible: Boolean, other: Boolean, phones: Boolean, settled: Boolean): Action =
         when {

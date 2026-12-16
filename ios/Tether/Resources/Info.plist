@@ -18,6 +18,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>tether</string>
+				<string>im</string>
 			</array>
 		</dict>
 	</array>
@@ -41,12 +42,16 @@
 	<true/>
 	<key>TetherCommunicationNotifications</key>
 	<string>$(TETHER_COMM_NOTIFICATIONS)</string>
+	<key>NSBonjourServices</key>
+	<array><string>_theter._tcp</string></array>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to your Android phone for encrypted calls, messages and contact sync over your local network.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Tether connects to your Android phone over Bluetooth to bring its calls and messages to this iPhone.</string>
 	<key>NSContactsUsageDescription</key>
-	<string>Contacts you choose on this iPhone are copied to your Android phone, and, if you turn on "Copy contacts to this iPhone", the Android phone's contacts are copied into a Tether group here.</string>
+	<string>Phone reads and edits iPhone contacts for calls and messages. Only contacts you explicitly import are copied to Android. Optional mirroring copies Android contacts to this iPhone.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>The camera scans the pairing code shown on your Android phone.</string>
 	<key>NSMicrophoneUsageDescription</key>
@@ -62,9 +67,13 @@
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
 	</dict>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array><string>org.theter.refresh</string></array>
 	<key>UIBackgroundModes</key>
 	<array>
+		<string>fetch</string>
 		<string>bluetooth-central</string>
+		<string>bluetooth-peripheral</string>
 		<string>audio</string>
 		<string>voip</string>
 	</array>

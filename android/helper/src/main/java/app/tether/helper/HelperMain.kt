@@ -381,7 +381,7 @@ object HelperMain {
             callFwdBlocked = cfg.optBoolean("noCallFwd")
             callActive = cfg.optBoolean("active", true)
             activeSinceMs = if (callActive) System.currentTimeMillis() else -1
-            up = UplinkBuffer(frame = rate / 50, rate = rate)
+            up = UplinkBuffer(frame = rate / 50, rate = rate, minimumMs = UplinkBuffer.S8_MIN_MS, burstProtection = true)
             echo = null
             running = true
             pathsOpen = false
@@ -396,6 +396,16 @@ object HelperMain {
             muteMemory = micCfg.muteMemory
             legacyNoMute = micCfg.legacyNoMute
             testLine = cfg.optBoolean("testLine")
+            if (wantsSecond()) {
+                // A short-lived lease for the separately launched S8 codec trial.
+                // Start before waiting for ACTIVE so ringback uses the same receiver gate.
+                threads.add(Thread({
+                    while (running && callGen == gen) {
+                        S8Receiver.refreshLease()
+                        Thread.sleep(400)
+                    }
+                }, "s8-receiver-lease").apply { start() })
+            }
             plan = LocalMutes.Plan.NONE; keptBlind = false
             val local = CallAudio.localCallAudio(muted = true, mic = false, errors = errors)
             localNote = local.note; localOk = local.ok
@@ -417,6 +427,12 @@ object HelperMain {
                 // Samsung's call-forwarding mode (CallForward): first when this phone remembers it worked, else only
                 // when every usual inject method failed to open, never on the test line.
                 // Opt-in: without it (and on other makers, and on the test line) the switches are not even read.
+                // On the opted-in S8, finish routing before starting any AudioRecord.
+                // Do not change the device while Exynos in_read holds an active PCM stream.
+                if (wantsSecond() && "voice_downlink" in capOrder) {
+                    if (startS8Paths(gen, rate, injectMs, t0, errors)) return@Thread
+                    if (!running || callGen != gen) return@Thread
+                }
                 val fwdMayUse = CallForward.mayRead(lastStart?.optString("callFwd"), callFwdBlocked, testLine, android.os.Build.MANUFACTURER)
                 fwdHas = fwdMayUse && CallForward.hasMode(CallAudio.callFwdRead(CallForward.Switch.FIRST), CallAudio.callFwdRead(CallForward.Switch.SECOND))
                 val fwdInputs = {
@@ -455,7 +471,7 @@ object HelperMain {
                     // What the capture buffered while the inject side was still being refused is stale (and overran
                     // its buffer: a 55 ms standing backlog and a slow capture clock on the test line, 2026-11-25).
                     if (localMuted && !testLine && cap != null && inj == null && fwd?.on != true) {
-                        localNote += if (S8Receiver.supported) S8Receiver.update(callActive) else CallAudio.quietS8Output()
+                        localNote += CallAudio.quietS8Output()
                     }
                     cap?.drain(rate)
                     startStreams(rate, gen)
@@ -542,8 +558,9 @@ object HelperMain {
                 withAudio {
                     if (!running || callGen != gen) return@withAudio
                     ShellEnv.log("call forwarding given up mid-call: ${reason.text}")
+                    val wasActive = callActive
                     stop(reason)
-                    start(JSONObject(cfg.toString()).put("noCallFwd", true).put("active", callActive))
+                    start(JSONObject(cfg.toString()).put("noCallFwd", true).put("active", wasActive))
                 }
             }, "callfwd-fallback").start()
         }
@@ -743,8 +760,11 @@ object HelperMain {
                         if (level >= UplinkCheck.SPEECH_RMS) stats.speechFrames++
                         stats.injectClock.mark(System.nanoTime(), inj.playedFrames())
                         if (++writes % 10 == 0) inj.queuedFrames().takeIf { it >= 0 }?.let { stats.queued(it * 1000 / rate) }
-                        if (writes == 50) stats.startUnderruns = inj.underruns()   // the first second: the path starting up
-                        if (writes >= 50) buf.noteUnderruns(inj.underruns())
+                        // The track can already have been released when the final report runs.
+                        val count = inj.underruns()
+                        if (count >= 0) stats.lastUnderruns = count
+                        if (writes == 50) stats.startUnderruns = count
+                        if (writes >= 50) buf.noteUnderruns(count)
                     }
                 }, "up").apply { start() })
             }
@@ -754,21 +774,58 @@ object HelperMain {
         private fun wantsSecond() = S8Receiver.supported && !testLine && !callFwdBlocked &&
             lastStart?.optString("callFwd") == "s8-second"
 
-        // With audioLock held. Preserve the active downlink while changing the uplink.
-        private fun openSecond() {
-            if (!S8Voice.enable()) return
+        // true means started or cancelled. false permits the normal path only after rollback.
+        private fun startS8Paths(gen: Int, rate: Int, injectMs: Int, t0: Long, errors: JSONArray): Boolean {
+            while (running && callGen == gen && activeForMs() < 400) Thread.sleep(40)
+            if (!tryLockFor(gen)) return true
             try {
-                val track = CallAudio.openInject("callfwd", rate, injectMs)
-                halts.add { track.halt() }
-                up.clear()
-                inject = track
-                injectWhy = "S8 second switch only; local microphone may remain live"
-                localNote = "S8 virtual headphone; phone mic unverified"
-                info(startInfo())
-            } catch (e: Throwable) {
-                S8Voice.stop()
-                ShellEnv.log("S8 second path failed: $e")
+                if (!callActive) return false
+                CallAudio.quietS8Output()
+                S8Receiver.update(true)
+                if (!S8Receiver.hasRoute) return false
+            } finally { audioLock.unlock() }
+            val deadline = android.os.SystemClock.elapsedRealtime() + 1800L
+            var stable = 0
+            while (running && callGen == gen && callActive && android.os.SystemClock.elapsedRealtime() < deadline) {
+                if (!tryLockFor(gen)) return true
+                try { stable = S8Voice.stableChecks(stable, S8Voice.routed()) }
+                finally { audioLock.unlock() }
+                if (stable >= 3) break
+                Thread.sleep(80)
             }
+            if (!tryLockFor(gen)) return true
+            try {
+                var cap: Capture? = null
+                var inj: Inject? = null
+                try {
+                    check(callActive && stable >= 3 && S8Voice.enable()) { "S8 route unavailable" }
+                    CallAudio.quietS8Output()
+                    inj = CallAudio.openInject("callfwd", rate, injectMs)
+                    check(callActive && S8Voice.routed()) { "S8 route changed" }
+                    cap = CallAudio.openCapture("voice_downlink", rate)
+                    check(callActive && S8Voice.routed()) { "S8 route lost at capture" }
+                } catch (e: Throwable) {
+                    runCatching { cap?.stop() }
+                    runCatching { inj?.stop() }
+                    S8Voice.stop()
+                    S8Receiver.stop()
+                    errors.put("S8 staged audio: " + CallAudio.describe(e))
+                    return false
+                }
+                capture = cap
+                inject = inj
+                halts.add { cap.halt() }
+                halts.add { inj.halt() }
+                injectWhy = "S8 route settled before capture; local microphone may remain live"
+                localNote = "S8 virtual headphone; phone mic unverified" + CallAudio.quietS8Output()
+                stats.openWaitMs = System.currentTimeMillis() - t0
+                up.clear()
+                startErrors = errors
+                pathsOpen = true
+                startStreams(rate, gen)
+                info(startInfo())
+                return true
+            } finally { audioLock.unlock() }
         }
 
         /** Once a second: what a person reporting "no audio" needs in the link log (PathWatch). */
@@ -778,8 +835,7 @@ object HelperMain {
                 var lastPlayed = -1L; var lastWrites = 0
                 var lastInj: Inject? = null
                 var slowSaid = false
-                var secondTried = false
-                var secondOpen = false
+                val secondOpen = wantsSecond() && inject?.name == "callfwd"
                 watchMeter.take()
                 while (running && callGen == gen) {
                     repeat(10) { tick ->
@@ -789,17 +845,10 @@ object HelperMain {
                             try {
                                 if (running && callGen == gen && pathsOpen && localMuted && fwd?.on != true) {
                                     if (S8Receiver.supported) {
-                                        S8Receiver.update(callActive && capture != null && (inject == null || secondOpen))
+                                        CallAudio.quietS8Output(callActive && capture != null, initial = false)
                                         if (secondOpen && (!callActive || !S8Voice.routed())) {
-                                            S8Voice.stop()
                                             fallBack(gen, CallForward.OffReason.HEADSET)
                                             return@Thread
-                                        }
-                                        if (!secondTried && wantsSecond() && activeForMs() >= 400 && inject == null &&
-                                            capture?.name == "voice_downlink" && S8Voice.routed()) {
-                                            secondTried = true
-                                            openSecond()
-                                            secondOpen = inject != null
                                         }
                                     }
                                     else CallAudio.quietS8Output(capture != null && inject == null, initial = false)
@@ -831,7 +880,7 @@ object HelperMain {
                         } else if (hz > 0) slowSaid = true
                     }
                     val e = w.second(PathWatch.Second(callActive, df, dnz, waiting, delta)) ?: continue
-                    if (secondOpen && e == PathWatch.Event.UP_STUCK) {
+                    if (secondOpen && S8Voice.needsFallback(e)) {
                         fallBack(gen, CallForward.OffReason.VOICE_MISSING)
                         return@Thread
                     }
@@ -1144,6 +1193,7 @@ object HelperMain {
             var trims = 0; var trimMisses = 0
             /** The capture's and the track's sample clocks against the monotonic clock (a real call: the modem's). */
             val captureClock = ClockRate(); val injectClock = ClockRate()
+            @Volatile var lastUnderruns = -1
             @Volatile var startUnderruns = -1
             /** Injected frames with speech in them: none in a whole call means the iPhone sent only silence. */
             @Volatile var speechFrames = 0
@@ -1158,9 +1208,9 @@ object HelperMain {
             @Volatile var upWrites = 0
             /** How long the paths waited for the call's audio mode / the interception API, ms. */
             @Volatile var openWaitMs = -1L
-            fun reset() { speechFrames = 0; downSpeechSamples = 0; backlogSum = 0; backlogN = 0; backlogMax = 0; queuedSum = 0; queuedN = 0; queuedMax = 0; capDropped = 0; trims = 0; trimMisses = 0; captureClock.reset(); injectClock.reset(); startUnderruns = -1; upBeforeActive = 0; upWrites = 0; openWaitMs = -1 }
+            fun reset() { speechFrames = 0; downSpeechSamples = 0; backlogSum = 0; backlogN = 0; backlogMax = 0; queuedSum = 0; queuedN = 0; queuedMax = 0; capDropped = 0; trims = 0; trimMisses = 0; captureClock.reset(); injectClock.reset(); lastUnderruns = -1; startUnderruns = -1; upBeforeActive = 0; upWrites = 0; openWaitMs = -1 }
             /** The call became active: the uplink's figures count from here (dialing is no measure of the call's clock). */
-            fun activated() { injectClock.reset(); startUnderruns = -1; queuedSum = 0; queuedN = 0; queuedMax = 0 }
+            fun activated() { injectClock.reset(); lastUnderruns = -1; startUnderruns = -1; queuedSum = 0; queuedN = 0; queuedMax = 0 }
             fun trim(estimated: Int, dropped: Int) {
                 trims++; capDropped += dropped
                 if (dropped * 2 < estimated) trimMisses++
@@ -1209,14 +1259,14 @@ object HelperMain {
             fwd?.let { f -> if (f.on) runCatching { f.carriedBoth = (inject?.playedFrames() ?: 0L) > rate && CallAudio.CallFwdLevel.speechFrames() >= 25 } }
             if (running && pathsOpen) runCatching { autoDiag("call-end") }.onFailure { ShellEnv.log("call-end snapshot: ${CallAudio.describe(it)}") }
             if (running) runCatching {
-                info(JSONObject().put("stats", stats.json(rate, up).put("injectUnderruns", inject?.underruns() ?: -1)
+                info(JSONObject().put("stats", stats.json(rate, up)
+                    .put("injectUnderruns", inject?.underruns()?.takeIf { it >= 0 } ?: stats.lastUnderruns)
+                    .put("lastWriteUnderruns", stats.lastUnderruns)
                     .put("injectBufferFrames", inject?.bufferFrames() ?: -1).put("uplink", uplinkJson()).put("mic", micJson())
                     .put("inject", inject?.name ?: JSONObject.NULL).put("injectWhy", injectWhy).apply { injectSwitched?.let { put("injectSwitched", it) } }
                     .apply { echo?.let { put("echo", it.json()) } }))
             }.onFailure { ShellEnv.log("call-end stats: ${CallAudio.describe(it)}") }
             running = false
-            S8Voice.stop()
-            S8Receiver.stop()
             callGen++
             checkGen++
             redirectGen++
@@ -1224,12 +1274,16 @@ object HelperMain {
             for (h in halts) runCatching { h() }
             threads.forEach { it.join(1500) }
             threads.clear()
+            if (S8Receiver.supported) S8Receiver.releaseLease()
             halts.clear()
             releaseMode()   // before anything else of the call stops: the phone's own call path comes back first
             guard = null; fallbackPending = false
             callFwdOff(reason)   // likewise: the mode off before its paths close
             runCatching { capture?.stop() }; capture = null
             runCatching { inject?.stop() }; inject = null
+            // Release both streams before asking the vendor HAL to change its route.
+            S8Voice.stop()
+            S8Receiver.stop()
             fwd?.let { f -> info(JSONObject().put("id", startId).put("callFwd", f.json(fwdHas))) }
             fwd = null
             if (localMuted) { localMuted = false; CallAudio.localCallAudio(muted = false, mic = false, errors = JSONArray()) }

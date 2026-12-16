@@ -2,4 +2,4 @@
 "NSBluetoothAlwaysUsageDescription" = "Tether, bu iPhone'a aramalarını ve mesajlarını getirmek için Android telefonunuza Bluetooth üzerinden bağlanır.";
 "NSCameraUsageDescription" = "Kamera, Android telefonda gösterilen eşleştirme kodunu tarar.";
 "NSMicrophoneUsageDescription" = "Sesiniz arama sırasında Android telefona gönderilir.";
-"NSContactsUsageDescription" = "Bu iPhone'da seçtiğiniz kişiler Android telefonunuza kopyalanır; \"Kişileri bu iPhone'a kopyala\" açıksa Android telefonun kişileri burada Tether grubuna kopyalanır.";
+"NSContactsUsageDescription" = "Phone aramalar ve mesajlar için iPhone kişilerinizi okur ve düzenler. Android’e yalnızca seçtiğiniz kişiler aktarılır. Android kişilerini iPhone’a kopyalamak isteğe bağlıdır.";

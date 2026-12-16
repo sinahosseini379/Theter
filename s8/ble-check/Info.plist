@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>BLECheck</string>
+<key>CFBundleIdentifier</key><string>app.tether.LocalBLECheck</string>
+<key>CFBundleName</key><string>BLECheck</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Measure link duration for the two Tether phones. No contacts or messages are read.</string>
+</dict></plist>

@@ -1,0 +1,55 @@
+{
+  "samples": [
+    {
+      "build": "G950FXXUCDZE9",
+      "source": "https://archive.org/download/fwatlas-samsung-sm-g950f-g950fxxucdze9/SM-G950F_G950FXXUCDZE9_G950FOXMCDUD1.zip",
+      "archive_sha1": "ce46477cee85bf32f8167512a71ba3949790c4f8",
+      "archive_md5": "dfe624915ca79bf7db8f795487d7933f",
+      "archive_sha256": "f53da7dc569f76a41ccd4540f7b3fa129ce16ab1bb8b0be291748381e98d6207",
+      "ap": "AP_G950FXXUCDZE9_CL21427293_QB110044559_REV00_user_low_ship_meta_OS9.tar.md5",
+      "firmware/bcm4361B0_semco.hcd": {
+        "path": "/vendor/firmware/bcm4361B0_semco.hcd",
+        "bytes": 136223,
+        "sha256": "343fb252959cf643dde61e16967aaeea82012301b5033262cb3547a8736d5a92"
+      },
+      "lib64/libbt-vendor.so": {
+        "path": "/vendor/lib64/libbt-vendor.so",
+        "bytes": 68880,
+        "sha256": "c6e3e4d6109de45eaa6aa2cc528e1d62b0483c4c42099bde396eb71fb3051c03"
+      }
+    },
+    {
+      "build": "G950FXXUCDUD1",
+      "source": "https://archive.org/download/fwatlas-samsung-sm-g950f-g950fxxucdud1/SM-G950F_G950FXXUCDUD1_G950FOXMCDUD5.zip",
+      "archive_sha1": "0219eed001a7693665df88be61bf3f0fc802c6ab",
+      "archive_md5": "1d14b954bb7f40f36f79c14cb525a282",
+      "archive_sha256": "34a4c605910b47e47139e0664040a466eb5f863b3dbcb93d9c35186fa4605279",
+      "ap": "AP_G950FXXUCDUD1_CL21427293_QB39365966_REV00_user_low_ship_meta_OS9.tar.md5",
+      "firmware/bcm4361B0_semco.hcd": {
+        "path": "/vendor/firmware/bcm4361B0_semco.hcd",
+        "bytes": 136223,
+        "sha256": "343fb252959cf643dde61e16967aaeea82012301b5033262cb3547a8736d5a92"
+      },
+      "lib64/libbt-vendor.so": {
+        "path": "/vendor/lib64/libbt-vendor.so",
+        "bytes": 68880,
+        "sha256": "c6e3e4d6109de45eaa6aa2cc528e1d62b0483c4c42099bde396eb71fb3051c03"
+      }
+    },
+    {
+      "build": "G950FXXU1AQDG",
+      "source": "https://archive.org/download/G950FXXU1AQDG7.04filesWww.taflish.com/G950FXXU1AQDG-7.0-4files-www.taflish.com.zip",
+      "archive_sha1": "a6d1eab4dc6e38cadefb504e3f436068cf5c310e",
+      "archive_md5": "e706aad2afe60e10bea40bfe4f21a55b",
+      "archive_sha256": "e654fddf659dc7033ee05a11e519c4d0db2e448501ae7635c7f6c7ce132d16ca",
+      "ap": "AP_G950FXXU1AQDG_CL11168760_QB13362138_REV00_user_low_ship_meta.tar.md5",
+      "firmware/bcm4361B0_V0207.0210_semco.hcd": {
+        "path": "/vendor/firmware/bcm4361B0_V0207.0210_semco.hcd",
+        "bytes": 129756,
+        "sha256": "e7994a462bdf8c1a9a8453e537cc216aafdd519d6a93711db812ba22cf76957c"
+      }
+    }
+  ],
+  "baseline": "343fb252959cf643dde61e16967aaeea82012301b5033262cb3547a8736d5a92",
+  "source_note": "Internet Archive packages. SHA1 and MD5 verified against archive metadata. No independent authentication by Samsung."
+}

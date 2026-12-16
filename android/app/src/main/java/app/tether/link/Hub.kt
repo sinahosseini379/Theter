@@ -181,7 +181,17 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         if (app.prefs.getBoolean("airplane_by_tether", false)) bg { airplaneFailSafe(true) }
         // Call events go out from the Telecom callback itself, ahead of anything queued (ring latency).
         CallRegistry.addListener { info -> onCall(info) }
-        app.sms.observe { s -> if (forwardable(s)) targets(real = !TestGuards.isTestNumber(s.addr)).forEach { it.send(Message(T.SMS_NEW, JSONObject().put("item", s.json()))); if (!app.lists.isMuted(s.thread)) wake(it) } }
+        app.sms.observe { s ->
+            if (forwardable(s)) {
+                val recipients = targets(real = !TestGuards.isTestNumber(s.addr))
+                val alert = !app.lists.isMuted(s.thread)
+                if (alert && recipients.isEmpty()) LinkService.running?.peripheral?.wakeSubscribers()
+                recipients.forEach {
+                    it.send(Message(T.SMS_NEW, JSONObject().put("item", s.json())))
+                    if (alert) wake(it)
+                }
+            }
+        }
         // Start from the newest row now, so the first call logged after a restart is pushed live too.
         bg { if (lastCallId < 0) lastCallId = app.callLog.since(0, 1).lastOrNull()?.id ?: 0 }
         app.callLog.observe { bg { pushRecentCalls() } }
@@ -310,6 +320,10 @@ class Hub(private val app: TetherApp) : ConnectionListener {
                 if (c.transport.label == "gatt") c.sendUrgent(pong) else c.send(pong)
             }
             T.PONG -> Unit
+            "s8.refresh" -> bg {
+                lastStatusSent.remove(c)
+                pushStatus()
+            }
             T.SYNC -> {
                 m.b.optJSONArray("codecs")?.let { a ->
                     c.codecs = (0 until a.length()).map { a.getString(it) }
@@ -813,6 +827,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             if (lastStatusSent[c] == key) continue
             lastStatusSent[c] = key
             c.send(Message(T.STATUS, body))
+            if (c.transport is PanTransport) wake(c)
         }
         lastStatusSent.keys.retainAll(live.toSet())
     }
@@ -869,7 +884,10 @@ class Hub(private val app: TetherApp) : ConnectionListener {
     }
 
     /** GATT notification on the wake characteristic: reliably wakes a suspended iPhone app. */
-    fun wake(c: Connection): String = if (c.transport is PanTransport) "TCP" else LinkService.running?.peripheral?.wake(c.transport.address) ?: "no peripheral"
+    fun wake(c: Connection): String = if (c.transport is PanTransport) {
+        LinkService.running?.peripheral?.wakeSubscribers()
+        "TCP + BLE"
+    } else LinkService.running?.peripheral?.wake(c.transport.address) ?: "no peripheral"
 
     /**
      * Call info as one client sees it. `elsewhere` = the call's audio is on another client (it was answered
@@ -891,6 +909,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         if (info.state == "ended") { if (endedSent.put(info.cid, SystemClock.elapsedRealtime()) != null) return }
         endedSent.entries.removeIf { SystemClock.elapsedRealtime() - it.value > 60_000 }
         val to = callTargets(info.cid)
+        if (to.isEmpty() && info.state == "ringing") LinkService.running?.peripheral?.wakeSubscribers()
         Log.i(TAG, "call ${info.cid} ${info.state} → ${to.size} client(s)")
         for (c in to) {
             c.sendUrgent(Message(T.CALL_STATE, callJson(info, c)), pauseBulkAfter = info.state != "ended")
@@ -1385,7 +1404,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             // The test line is VoIP with no far end: its results say nothing about real calls, so they are not remembered.
             val test = onlyTestLine()
             startedTest = test
-            helper.start(rate, "auto", inject, app.prefs.getInt("inject_ms", 40), test, mic = mic.wire,
+            helper.start(rate, "auto", inject, app.prefs.getInt("inject_ms", 80), test, mic = mic.wire,
                 micMute = LocalMutes.wantMicMute(micSetting, mem), micCheck = LocalMutes.wantCheck(mem),
                 redirect = if (test) JSONObject() else MicPath.memoryJson(redirectMemory()),
                 muteMemory = if (test) null else mem?.wire, active = sentActive,
@@ -1705,7 +1724,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             val f = AudioFrame.parse(payload) ?: return
             if (f.codec != k.id) return
             val t0 = System.nanoTime()
-            // A gap in the sequence (frames dropped for lateness): conceal up to 2 frames instead of a hard gap.
+            // A gap in the sequence (frames dropped for lateness): conceal up to 4 frames instead of a hard gap.
             val gap = if (lastUpSeq < 0) 1 else ((f.seq - lastUpSeq) and 0xffff)
             if (gap == 0 || gap > 0x8000) {
                 // Duplicate / late. Several "late" frames in a row mean the client restarted its counter (its audio
@@ -1718,7 +1737,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             upSpacing.mark(t0)
             // Decoded (and concealed) anyway, so the decoder's state stays continuous; sent once the helper's path is open.
             val ready = helper.lastInfo != null
-            if (gap in 2..3) repeat(gap - 1) { k.conceal()?.let { if (ready) helper.up(if (uplinkMuted) ShortArray(it.size) else it) }; upLost++ }
+            if (gap in 2..5) repeat(gap - 1) { k.conceal()?.let { if (ready) helper.up(if (uplinkMuted) ShortArray(it.size) else it) }; upLost++ }
             val pcm = k.decode(f.payload) ?: return
             val t1 = System.nanoTime()
             decodeNanos += t1 - t0

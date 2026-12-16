@@ -30,10 +30,14 @@ class UplinkBuffer(
     private val frame: Int = 320,
     private val rate: Int = 16000,
     private val capacity: Int = frame * 50,
+    private val minimumMs: Int = 5,
+    private val burstProtection: Boolean = false,
 ) {
     private val lock = Object()
     private val q = ArrayDeque<ShortArray>()
     private var queued = 0
+    private var priming = burstProtection
+    private val ceiling = rate * (if (burstProtection) 135 else MAX_TARGET_MS) / 1000
 
     // Arrival gaps of the last ~10 s (500 frames), for the target.
     private val gaps = DoubleArray(500)
@@ -44,8 +48,8 @@ class UplinkBuffer(
     private var sinceTarget = 0
 
     /** Smallest delay to keep ahead of a frame arriving on time (queue + track, samples): covers the recent hold-ups. */
-    @Volatile var target = rate * 5 / 1000; private set
-    private var gapTarget = rate * 5 / 1000
+    @Volatile var target = rate * minimumMs / 1000; private set
+    private var gapTarget = rate * minimumMs / 1000
     /**
      * Extra delay the track's sink asks for: a mixer that takes 20-32 ms at a time runs the track dry although audio
      * is on its way. +5 ms per underrun, -1 ms per ~3 s without one, at most 30 ms.
@@ -133,6 +137,12 @@ class UplinkBuffer(
             if (++i == q.size) break
             if (meanSquare(f) < QUIET_MS) { it.remove(); queued -= f.size; excess -= f.size }
         }
+        // Prefer gradual correction over chopping syllables after a short Wi-Fi burst.
+        // If speech is genuinely stale, cap the extra lag and keep 90 ms above target.
+        if (burstProtection) {
+            val remaining = ahead - (before - queued) - target
+            excess = if (remaining > rate * 225 / 1000) remaining - rate * 90 / 1000 else 0
+        }
         while (excess > 0 && q.size > 1) { val f = q.removeFirst(); queued -= f.size; excess -= f.size }
         val cut = before - queued
         if (cut > 0) { lateCut += cut; removed += cut; splice = true }
@@ -140,7 +150,19 @@ class UplinkBuffer(
 
     /** Track side: waits up to [timeoutMs] for a frame, then as [poll]. */
     fun take(timeoutMs: Long): ShortArray? {
-        synchronized(lock) { if (q.isEmpty()) lock.wait(timeoutMs) }
+        synchronized(lock) {
+            if (q.isEmpty()) lock.wait(timeoutMs)
+            if (priming && q.isNotEmpty()) {
+                // Accumulate a short reserve once, with a deadline even if the network stalls.
+                val deadline = System.nanoTime() + 85_000_000L
+                while (queued < target && q.isNotEmpty()) {
+                    val left = deadline - System.nanoTime()
+                    if (left <= 0) break
+                    lock.wait((left + 999_999L) / 1_000_000L)
+                }
+                if (q.isNotEmpty()) priming = false
+            }
+        }
         return poll()
     }
 
@@ -207,6 +229,23 @@ class UplinkBuffer(
             gapCount = minOf(gapCount + 1, gaps.size)
         }
         lastArrival = nowNs
+        if (burstProtection) {
+            // Raise the reserve immediately on a short stall. Ignore outages of 200 ms or longer.
+            // Gaps include one frame interval. Leave 10 ms for scheduling.
+            val gapMs = lastGapNs / 1e6
+            if (gapMs < 200) {
+                gapTarget = maxOf(gapTarget, ((gapMs - 10).coerceAtMost(115.0) * rate / 1000).toInt())
+            }
+            if (++sinceTarget >= 50) {
+                sinceTarget = 0
+                var peak = 0.0
+                for (i in 0 until gapCount) if (gaps[i] < 200) peak = maxOf(peak, gaps[i])
+                val need = ((peak - 10).coerceIn(minimumMs.toDouble(), 115.0) * rate / 1000).toInt()
+                gapTarget = maxOf(need, gapTarget - rate * 4 / 1000)
+            }
+            target = minOf(ceiling, gapTarget + sinkExtra)
+            return
+        }
         if (++sinceTarget >= 25 && gapCount >= 25) {
             sinceTarget = 0
             // The longest gap G of the last ~10 s: the frame before it left the track about G - 20 ms to play, so that
@@ -222,8 +261,8 @@ class UplinkBuffer(
             // A few hold-ups in 10 s: up to 45 ms (more would cost its whole length in delay all call long for a few
             // gaps). Hold-ups every second (Bluetooth tethering): up to 60 ms, else the track runs dry every second.
             val cap = if (holdUps >= FREQUENT_HOLDUPS) MAX_GAP_TARGET_MS else RARE_GAP_TARGET_MS
-            gapTarget = ((b - 18.0).coerceIn(5.0, cap) * rate / 1000).toInt()
-            target = minOf(gapTarget + sinkExtra, rate * MAX_TARGET_MS / 1000)
+            gapTarget = ((b - 18.0).coerceIn(minimumMs.toDouble(), cap) * rate / 1000).toInt()
+            target = minOf(gapTarget + sinkExtra, ceiling)
         }
     }
 
@@ -235,19 +274,20 @@ class UplinkBuffer(
         if (total < 0) return@synchronized
         if (underrunsSeen < 0) { underrunsSeen = total; return@synchronized }
         if (total > underrunsSeen) {
-            sinkExtra = minOf(sinkExtra + minOf(total - underrunsSeen, 2) * rate / 200, rate * 30 / 1000)
+            sinkExtra = minOf(sinkExtra + minOf(total - underrunsSeen, 2) * rate / (if (burstProtection) 80 else 200), rate * 30 / 1000)
             sinceUnderrun = 0
         } else if (++sinceUnderrun >= 150 && sinkExtra > 0) {
             sinkExtra = maxOf(0, sinkExtra - rate / 1000); sinceUnderrun = 0
         }
         underrunsSeen = total
-        target = minOf(gapTarget + sinkExtra, rate * MAX_TARGET_MS / 1000)
+        target = minOf(gapTarget + sinkExtra, ceiling)
     }
 
 
     fun clear() = synchronized(lock) {
+        priming = burstProtection
         q.clear(); queued = 0; aheadCount = 0; aheadNext = 0; removed = 0.0; lateUntil = 0; excessPolls = 0; lastArrival = 0
-        lastGapNs = 0; gapCount = 0; gapNext = 0; sinceTarget = 0; target = rate * 5 / 1000; gapTarget = target; floor = 1e-6
+        lastGapNs = 0; gapCount = 0; gapNext = 0; sinceTarget = 0; target = rate * minimumMs / 1000; gapTarget = target; floor = 1e-6
         sinkExtra = 0; underrunsSeen = -1; sinceUnderrun = 0; splice = false; lateCutting = false
         arrived = 0; overflowFrames = 0; quietCut = 0; inserted = 0; compressed = 0; stretched = 0; levelMax = 0; levelSum = 0; levelN = 0; lateCut = 0
     }
@@ -257,6 +297,7 @@ class UplinkBuffer(
 
     companion object {
         /** Over target by more than this (ms) after a hold-up: cut back at once to target + [KEEP_MS]. */
+        const val S8_MIN_MS = 75
         const val LATE_MS = 150
         const val KEEP_MS = 30
         /** Largest delay the gaps may ask for (ms): with a few hold-ups in the window, with [FREQUENT_HOLDUPS] or more; and with the sink's extra. */

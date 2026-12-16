@@ -9,6 +9,11 @@ static Record read(DataInputStream s)throws Exception{int n=s.readUnsignedShort(
 static String enc(byte[] b){return Base64.getUrlEncoder().withoutPadding().encodeToString(b);}
 public static void main(String[] args)throws Exception{
 var key=P256.INSTANCE.generate();var token=new byte[16];new java.security.SecureRandom().nextBytes(token);
+var address=(Inet4Address)InetAddress.getByName("192.168.1.23");
+var hints=app.tether.link.RoutePacket.INSTANCE;
+var testKey=new byte[32];
+var routes=java.util.List.of(address,(Inet4Address)InetAddress.getByName("10.0.0.5"));
+Files.write(Path.of("test9/routes.bin"),hints.seal(testKey,routes));
 try(var server=new ServerSocket(41783,1,InetAddress.getByName("127.0.0.1"))){
 server.setSoTimeout(20000);
 Files.writeString(Path.of("test9/qr.txt"),"tether://pair?c="+enc(P256.INSTANCE.encode(key.getPublic()))+"."+enc(token)+".Uzg&lan=127.0.0.1");
@@ -17,7 +22,12 @@ for(int i=0;i<2;i++)try(var s=server.accept()){
 s.setSoTimeout(5000);var in=new DataInputStream(s.getInputStream());var out=s.getOutputStream();
 var hs=new PeripheralHandshake(key.getPrivate(),P256.INSTANCE.generate(),java.security.SecureRandom.getSeed(16));
 out.write(hs.receiveHello(read(in),peer,i==0?token:null).encoded());
-var pair=hs.receiveFinish(read(in));peer=hs.getHello().getStaticKey();out.write(pair.getSecond().encoded());
+var pair=hs.receiveFinish(read(in));peer=hs.getHello().getStaticKey();
+var shared=P256.INSTANCE.ecdh(key.getPrivate(),peer);
+var proof=hints.challenge(shared,new byte[16]);
+var route=hints.seal(shared,routes);
+Files.writeString(Path.of("test9/paired.txt"),enc(proof)+"."+enc(route));
+out.write(pair.getSecond().encoded());
 var session=pair.getFirst();var request=session.open(read(in));
 if(!new String(request.getSecond()).contains("s8.voice"))throw new Exception("bad request");
 if(i==1){

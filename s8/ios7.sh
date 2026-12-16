@@ -17,4 +17,8 @@ swiftc "${opts[@]}" -module-name TetherCore -emit-module -emit-module-path "$out
 mkdir -p "$out/SourceTmp"; cp -R ../ios/Tether/ "$out/SourceTmp"
 find "$out/SourceTmp" -name '*.swift' -exec sed -i '' -e 's/import Perception/import Observation/g;s/@Perceptible/@Observable/g;s/@PerceptionIgnored/@ObservationIgnored/g;s/@Perception.Bindable/@Bindable/g;s/WithPerceptionTracking {/Group {/g' {} +
 python3 native.py
+widget="$app/PlugIns/PhoneWidget.appex"
+mkdir -p "$widget"
+swiftc "${opts[@]}" -parse-as-library -application-extension -D PHONE_WIDGET -module-name PhoneWidget \
+  ../ios/Tether/App/PhoneActivity.swift ../ios/PhoneWidget/PhoneWidget.swift -o "$widget/PhoneWidget"
 swiftc "${opts[@]}" -Onone -module-name Tether -L "$out" -lTetherCore "$out/opus.a" $(find arm/SourceTmp -name '*.swift') -o "$app/Tether"

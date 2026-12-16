@@ -30,8 +30,11 @@ final class LibOpusTests: XCTestCase {
         return best
     }
 
-    func testToneRoundTrip() throws {
-        let enc = try XCTUnwrap(LibOpusEncoder(rate: rate, bitrate: 32000, complexity: 3))
+    func testToneRoundTrip() throws { try checkTone(complexity: 3) }
+    func testLanSpeechRoundTrip() throws { try checkTone(complexity: 10) }
+
+    private func checkTone(complexity: Int) throws {
+        let enc = try XCTUnwrap(LibOpusEncoder(rate: rate, bitrate: 32000, complexity: complexity))
         let dec = try XCTUnwrap(LibOpusDecoder(rate: rate))
         let pcm = tone(frames: 50)
         var out: [Int16] = []

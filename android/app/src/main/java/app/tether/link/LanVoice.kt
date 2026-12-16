@@ -54,12 +54,13 @@ internal class LanVoice(private val owner: Connection, private val receive: (Byt
                 val tcp = owner.transport as? PanTransport
                 val ip = tcp?.local ?: candidates.flatMap { it.inetAddresses.toList() }.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }
                 if (ip == null) { LinkLog.add("S8 v10: no private Wi-Fi or PAN address"); return@Thread }
+                val redundancy = UplinkRepair()
                 val s = DatagramSocket(0, ip)
                 udp = s
                 // DSCP EF is a hint. Continue if the network ignores or rejects it.
                 runCatching { s.trafficClass = 0xb8 }
                 if (!owner.isUp) return@Thread
-                owner.sendUrgent(Message("s8.offer", JSONObject().put("ip", ip.hostAddress).put("port", s.localPort)
+                owner.sendUrgent(Message("s8.offer", JSONObject().put("repair", true).put("ip", ip.hostAddress).put("port", s.localPort)
                     .put("key", Base64.encodeToString(key, Base64.NO_WRAP))))
                 LinkLog.add("S8 v10: UDP offered on " + NetworkInterface.getByInetAddress(ip)?.name)
                 val buf = ByteArray(1501)
@@ -70,11 +71,11 @@ internal class LanVoice(private val owner: Connection, private val receive: (Byt
                     val data = box.open(buf.copyOf(p.length)) ?: continue
                     when (data[0].toInt()) {
                         0 -> sendPacket(byteArrayOf(1), p.socketAddress)
-                        2, 3 -> {
+                        2, 3, 4 -> {
                             if (!ready) LinkLog.add("S8 v10: authenticated UDP ready")
                             remote = p.socketAddress
                             seen = SystemClock.elapsedRealtime()
-                            if (data[0].toInt() == 3 && data.size > 3 && owner.isUp) receive(data.copyOfRange(1, data.size))
+                            if (owner.isUp) redundancy.accept(data, receive)
                         }
                     }
                 }
@@ -95,4 +96,32 @@ internal class LanVoice(private val owner: Connection, private val receive: (Byt
         return runCatching { sendPacket(byteArrayOf(3) + data, peer) }.getOrDefault(false)
     }
     fun close() { udp?.close(); udp = null }
+}
+
+// Type 4 carries the previous 20 ms frame and the current one in a single authenticated datagram.
+// Recover the last frame of a short burst. The decoder conceals any earlier losses first.
+internal class UplinkRepair {
+    private var last = -1
+    private fun seq(b: ByteArray, offset: Int) =
+        ((b[offset + 1].toInt() and 255) shl 8) or (b[offset + 2].toInt() and 255)
+
+    fun accept(data: ByteArray, emit: (ByteArray) -> Unit) {
+        if (data.size < 5) return
+        val current = when (data[0].toInt()) {
+            3 -> 1
+            4 -> {
+                val offset = 3 + ((data[1].toInt() and 255) shl 8) + (data[2].toInt() and 255)
+                if (offset < 7 || offset > data.size - 4 || data[3] != data[offset]) return
+                val next = seq(data, offset)
+                val step = (next - last) and 65535
+                if (last >= 0 && step in 2..6 && seq(data, 3) == ((next - 1) and 65535)) {
+                    emit(data.copyOfRange(3, offset))
+                }
+                offset
+            }
+            else -> return
+        }
+        last = seq(data, current)
+        emit(data.copyOfRange(current, data.size))
+    }
 }

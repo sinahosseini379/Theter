@@ -246,6 +246,10 @@ struct MessagesView: View {
             // A notification tapped before this tab was ever shown sets the thread before we exist.
             .onAppear {
                 if let t = router.openThread { path = [t]; router.openThread = nil }
+                if let n = router.composeTo {
+                    router.composeTo = nil
+                    if let t = model.thread(for: n) { path = [t] } else { composeTo = n; path = []; composing = true }
+                }
                 #if DEBUG
                 if ProcessInfo.processInfo.arguments.contains("-TetherDemoCompose") { composing = true }   // keyboard screenshots
                 if ProcessInfo.processInfo.arguments.contains("-TetherDemoSelect") {   // selection screenshots
@@ -1006,8 +1010,12 @@ struct ComposeView: View {
     private var suggestions: [(String, String)] {
         let q = to.lowercased()
         var out: [(String, String)] = []
+        for c in model.localPeople where c.name.lowercased().contains(q) || c.phones.contains(where: { $0.n.contains(q) }) {
+            for p in c.phones where !out.contains(where: { $0.1 == p.n }) { out.append((c.name, p.n)) }
+            if out.count > 6 { return out }
+        }
         for c in model.data.contacts where c.name.lowercased().contains(q) || c.phones.contains(where: { $0.n.contains(q) }) {
-            for p in c.phones { out.append((c.name, p.n)) }
+            for p in c.phones where !out.contains(where: { $0.1 == p.n }) { out.append((c.name, p.n)) }
             if out.count > 6 { break }
         }
         return out

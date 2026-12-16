@@ -118,6 +118,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        if notification.request.identifier == "s8.status" { completionHandler([.list]); return }
         completionHandler([.banner, .sound, .list])
     }
 

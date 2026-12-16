@@ -48,9 +48,11 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         val TX_CHAR: UUID = UUID.fromString("7BA52139-0888-4234-A49D-0271E0F2A647")
         val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         /** Notify-only "wake" characteristic: a notification wakes a suspended iOS app reliably. */
+        val ROUTES = UUID.fromString("E117B0F0-7F6B-4838-A6A0-5B0CB68C2616")
         val WAKE_CHAR: UUID = UUID.fromString("9A3F1C52-7E0B-4D8A-B1E6-2C5D4F7A8E31")
     }
 
+    private val reverse = ReverseWake(ctx)
     private val manager = ctx.getSystemService(BluetoothManager::class.java)
     private val adapter: BluetoothAdapter? get() = manager.adapter
     private var server: BluetoothGattServer? = null
@@ -77,11 +79,12 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
     @Synchronized fun start() {
         if (running || !enabled) return
         running = true
-        LinkLog.add("S8 Classic v6: adaptive GATT TX, no outgoing LE")
+        LinkLog.add("S8 v19: adaptive GATT TX, reverse BLE wake")
         try {
             // L2CAP channels need Android 10; Android 8 and 9 link over GATT only (the PSM read answers empty).
             if (Build.VERSION.SDK_INT >= 29 && !noL2cap(ctx)) startL2cap()
             startGatt()
+            reverse.start()
             startAdvertising()
             Log.i(TAG, "peripheral up, psm=$psm")
         } catch (t: Throwable) {
@@ -90,8 +93,9 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         }
     }
 
-    @Synchronized fun stop() {
+    @Synchronized fun stop(radioOff: Boolean = false) {
         running = false
+        reverse.stop(radioOff)
         generation++
         advertising = false
         runCatching { adapter?.bluetoothLeAdvertiser?.stopAdvertisingSet(advCallback) }   // also a pending start's set
@@ -175,6 +179,8 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         val wake = BluetoothGattCharacteristic(WAKE_CHAR, BluetoothGattCharacteristic.PROPERTY_NOTIFY, LinkSecurity.CHAR_READ)
         wake.addDescriptor(BluetoothGattDescriptor(CCCD, LinkSecurity.DESC_READ_WRITE))
         service.addCharacteristic(wake)
+        service.addCharacteristic(BluetoothGattCharacteristic(ROUTES,
+            BluetoothGattCharacteristic.PROPERTY_READ, LinkSecurity.CHAR_READ))
         wakeChar = wake
         s.addService(service)
         // The mask must match Android's own values (it is unit-tested without the framework).
@@ -269,6 +275,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
     }
 
     @Synchronized fun ensureAdvertising() {
+        reverse.poll()
         if (!running || !enabled || advertising || startPending) return
         val set = advSet
         if (set != null) {
@@ -281,6 +288,11 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
     }
 
     /** Sends a 1-byte notification on the wake characteristic (wakes the iPhone app from suspension). */
+    fun wakeSubscribers() {
+        reverse.wake()
+        wakeSubscribers.forEach { wake(it) }
+    }
+
     fun wake(address: String): String {
         val s = server ?: return "no GATT server"
         val c = wakeChar ?: return "no wake characteristic"
@@ -304,6 +316,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
      * Returns what was done, for the link log.
      */
     fun wakeUnlinked(): String {
+        reverse.wake()
         val s = server ?: return "no GATT server"
         val c = wakeChar ?: return "no wake characteristic"
         if (devices.isEmpty()) return "no GATT connection to wake"
@@ -367,8 +380,6 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
             Log.i(TAG, "gatt ${device.address} state=$newState status=$status bond=${device.bondState}")
             if (newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED) {
                 devices[device.address] = device
-                // S8 experiment: leave PHY negotiation to the system and peer.
-                runCatching { server?.readPhy(device) }
             }
             if (newState == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED) {
                 gattPipes.remove(device.address)?.close()
@@ -409,10 +420,38 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         override fun onCharacteristicReadRequest(device: BluetoothDevice, requestId: Int, offset: Int,
                                                  characteristic: BluetoothGattCharacteristic) {
             val s = server ?: return
-            if (characteristic.uuid == PSM_CHAR) {
+            if (characteristic.uuid == ROUTES) {
+                val data = LinkService.running?.pan?.hints?.packet ?: byteArrayOf()
+                if (offset in 0..data.size) {
+                    s.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, data.copyOfRange(offset, data.size))
+                } else s.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
+            } else if (characteristic.uuid == PSM_CHAR) {
                 s.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, OldAndroid.psmValue(psm, offset))
             } else {
                 s.sendResponse(device, requestId, BluetoothGatt.GATT_READ_NOT_PERMITTED, 0, null)
+            }
+        }
+
+        // CCCD reads are per connection. Never leave an ATT request unanswered.
+        override fun onDescriptorReadRequest(device: BluetoothDevice, requestId: Int, offset: Int,
+                                             descriptor: BluetoothGattDescriptor) {
+            val s = server ?: return
+            val flags = when {
+                descriptor.uuid != CCCD -> null
+                descriptor.characteristic.uuid == WAKE_CHAR -> if (device.address in wakeSubscribers) 1 else 0
+                descriptor.characteristic.uuid == TX_CHAR -> when (txSubscribers[device.address]) {
+                    true -> 2
+                    false -> 1
+                    null -> 0
+                }
+                else -> null
+            }
+            Log.i(TAG, "GATT descriptor read offset=$offset")
+            when {
+                flags == null -> s.sendResponse(device, requestId, BluetoothGatt.GATT_READ_NOT_PERMITTED, 0, null)
+                offset !in 0..2 -> s.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
+                else -> s.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset,
+                    byteArrayOf(flags.toByte(), 0).copyOfRange(offset, 2))
             }
         }
 

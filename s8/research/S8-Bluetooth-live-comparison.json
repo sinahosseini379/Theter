@@ -1,0 +1,41 @@
+{
+  "device": "SM-G950F dreamlte",
+  "module": "semco_sem_r02j_e32_b0",
+  "filename": "bcm4361B0_semco.hcd",
+  "lineage": {
+    "package": "lineage-23.2-20261026-UNOFFICIAL-dreamlte_gms.zip",
+    "source": "https://github.com/CakesTwix/LineageOSBuilds/releases/tag/universal8895-20261027",
+    "zip_md5": "0ca65010d07e946e66ad65f44bf90dd3",
+    "incremental": "1793040088",
+    "bytes": 136223,
+    "sha256": "343fb252959cf643dde61e16967aaeea82012301b5033262cb3547a8736d5a92"
+  },
+  "samsung": {
+    "source": "https://github.com/leddaz-dump-stash/samsung_dreamlte_dump/blob/0f55ff8892ba01f11b7f71865a1c8c51d13759fa/system/vendor/firmware/bcm4361B0_semco.hcd",
+    "provenance": "third-party system dump",
+    "build": "G950FXXUCDVG4",
+    "bytes": 136223,
+    "sha256": "343fb252959cf643dde61e16967aaeea82012301b5033262cb3547a8736d5a92"
+  },
+  "byte_for_byte_identical": true,
+  "excluded": [
+    "kernel driver",
+    "G950FXXUCDZE9"
+  ],
+  "live_device": {
+    "date": "2026-12-16",
+    "incremental": "1793040088",
+    "kernel": "4.4.302 g32aa592753dd",
+    "firmware_sha256": "343fb252959cf643dde61e16967aaeea82012301b5033262cb3547a8736d5a92",
+    "libbt_vendor_sha256": "c6e3e4d6109de45eaa6aa2cc528e1d62b0483c4c42099bde396eb71fb3051c03",
+    "vendor_reference": "S8-DBFW-Plus.md",
+    "driver": "bcm43xx_bluetooth",
+    "kernel_config": [
+      "CONFIG_BT_BCM43XX=y",
+      "CONFIG_BCM4361=y",
+      "CONFIG_SERIAL_SAMSUNG=y"
+    ],
+    "shell_root_revoked": true,
+    "replacement_performed": false
+  }
+}

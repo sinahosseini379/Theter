@@ -1,0 +1,6 @@
+id=phone_s8_receiver
+name=Phone S8 Receiver
+version=1.0
+versionCode=1
+author=Phone
+description=SM-G950F only. Quiet HPOUT3 during Phone 27 bridged calls. Disable and reboot to remove the effect.

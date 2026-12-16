@@ -6,6 +6,7 @@ struct VoiceOffer: Codable {
     let ip: String
     let port: UInt16
     let key: Data
+    let repair: Bool?
 }
 
 // Confined to TetherLink.queue. Separate nonce prefixes for phone and client.
@@ -13,12 +14,16 @@ final class LanVoice {
     private var connection: NWConnection?
     private let queue: DispatchQueue
     private let endpoint: NWEndpoint
+    private let repair: Bool
+    private var previous: Data?
+    private var lastSent = 0.0
     private var started = 0.0
     private var attempts = 0
     private var count = 0
     var calling = false {
         didSet {
             guard calling != oldValue else { return }
+            previous = nil
             if calling { count = 0 } else { log("S8 v10: received \(count) UDP audio packets") }
             schedule()
         }
@@ -39,6 +44,7 @@ final class LanVoice {
         guard let ip = IPv4Address(offer.ip), let port = NWEndpoint.Port(rawValue: offer.port), offer.port != 0, offer.key.count == 32 else { return nil }
         let a = Array(ip.rawValue)
         guard a[0] == 10 || (a[0] == 172 && (16...31).contains(a[1])) || (a[0] == 192 && a[1] == 168) else { return nil }
+        repair = offer.repair == true
         self.log = log
         self.frame = frame
         key = SymmetricKey(data: offer.key)
@@ -98,8 +104,21 @@ final class LanVoice {
         connection?.send(content: packet, completion: .idempotent)
     }
     func audio(_ data: Data) -> Bool {
-        guard ready else { return false }
-        send(Data([3]) + data)
+        guard ready else { previous = nil; return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        // A single lost UDP datagram can be repaired from its successor without a retransmission.
+        if repair, calling, let prior = previous, now - lastSent < 0.060,
+           prior.count + data.count <= 1400,
+           let a = AudioFrame.parse(prior), let b = AudioFrame.parse(data),
+           a.codec == b.codec, a.seq &+ 1 == b.seq {
+            var packet = Data([4])
+            packet.appendBE(UInt16(prior.count))
+            packet.append(prior)
+            packet.append(data)
+            send(packet)
+        } else { send(Data([3]) + data) }
+        previous = repair && calling ? data : nil
+        lastSent = now
         return true
     }
     private func read() {

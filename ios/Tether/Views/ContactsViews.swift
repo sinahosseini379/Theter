@@ -1,8 +1,12 @@
+import ContactsUI
 import Perception
 import SwiftUI
 import TetherCore
 
 struct ContactsView: View {
+    @AppStorage("phone.contacts.local") private var local = true
+    @State private var card: LocalCard?
+    @State private var loading = false
     @Environment(\.appModel) private var model
     @State private var search = ""
     @State private var adding = false
@@ -12,45 +16,71 @@ struct ContactsView: View {
 
     @ViewBuilder private var bodyContent: some View {
         NavigationStack {
-            List {
-                // Favourites first, as in the Phone app (the Android phone's starred contacts).
-                if search.isEmpty && !model.favourites.isEmpty {
-                    Section("Favourites") {
-                        ForEach(model.favourites) { c in FavouriteRow(contact: c) }
-                    }
-                }
-                Section(search.isEmpty && !model.favourites.isEmpty ? "All Contacts" : "") {
-                    ForEach(filtered) { c in
-                        NavigationLink {
-                            ContactDetailView(contact: c)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Avatar(name: c.name, photo: c.photo, size: 36)
-                                Text(c.name)
-                                if c.starred { Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow) }
+            VStack(spacing: 0) {
+                Picker("Contacts", selection: $local) {
+                    Text("iPhone").tag(true)
+                    Text("Samsung").tag(false)
+                }.pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 6)
+                if local {
+                    localList
+                } else {
+                    List {
+                        // Favourites first, as in the Phone app (the Android phone's starred contacts).
+                        if search.isEmpty && !model.favourites.isEmpty {
+                            Section("Favourites") {
+                                ForEach(model.favourites) { c in FavouriteRow(contact: c) }
                             }
                         }
-                        .accessibilityIdentifier("contact.\(c.id)")
+                        Section(search.isEmpty && !model.favourites.isEmpty ? "All Contacts" : "") {
+                            ForEach(filtered) { c in
+                                NavigationLink {
+                                    ContactDetailView(contact: c)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Avatar(name: c.name, photo: c.photo, size: 36)
+                                        Text(c.name)
+                                        if c.starred { Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow) }
+                                    }
+                                }
+                                .accessibilityIdentifier("contact.\(c.id)")
+                            }
+                        }
                     }
+                    .listStyle(.plain)
+                    .accessibilityIdentifier("contacts.list")
+                    .overlay {
+                        if model.data.contacts.isEmpty { EmptyStateView("No contacts", systemImage: "person.crop.circle") }
+                    }
+                    .scrollDismissesKeyboard(.immediately)
+                    .refreshable { model.requestSync() }
                 }
             }
-            .listStyle(.plain)
-            .accessibilityIdentifier("contacts.list")
-            .overlay {
-                if model.data.contacts.isEmpty { EmptyStateView("No contacts", systemImage: "person.crop.circle") }
-            }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: Text("Search contacts"))
-            .scrollDismissesKeyboard(.immediately)
-            .refreshable { model.requestSync() }
+            .task(id: local) {
+                if local {
+                    loading = true
+                    await model.reloadLocalPeople(prompt: true)
+                    loading = false
+                }
+            }
+            .sheet(item: $card, onDismiss: { Task { await model.reloadLocalPeople() } }) { item in
+                LocalCardSheet(identifier: item.identifier)
+            }
             .navigationTitle("Contacts")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Menu {
-                        Button { hideKeyboard(); adding = true } label: { Label("New contact", systemImage: "person.badge.plus") }
-                        Button { hideKeyboard(); importing = true } label: { Label("Import from iPhone", systemImage: "square.and.arrow.down") }
-                    } label: { Image(systemName: "plus").accessibilityLabel(Text("Add")) }
-                    .disabled(!model.linkState.isConnected)
-                    .accessibilityIdentifier("contacts.add")
+                    if local {
+                        Button { card = LocalCard(identifier: nil) } label: {
+                            Image(systemName: "plus").accessibilityLabel(Text("New contact"))
+                        }.disabled(model.contactsIssue != nil || loading)
+                    } else {
+                        Menu {
+                            Button { hideKeyboard(); adding = true } label: { Label("New contact", systemImage: "person.badge.plus") }
+                            Button { hideKeyboard(); importing = true } label: { Label("Import from iPhone", systemImage: "square.and.arrow.down") }
+                        } label: { Image(systemName: "plus").accessibilityLabel(Text("Add")) }
+                        .disabled(!model.linkState.isConnected)
+                        .accessibilityIdentifier("contacts.add")
+                    }
                 }
             }
             .sheet(isPresented: $adding) { AddContactView().environment(\.appModel, AppModel.shared).environment(\.router, Router.shared) }
@@ -58,6 +88,49 @@ struct ContactsView: View {
             #if DEBUG
             .onAppear { if ProcessInfo.processInfo.arguments.contains("-TetherDemoImport") { importing = true } }   // screenshots
             #endif
+        }
+    }
+
+    @ViewBuilder private var localList: some View {
+        if loading && model.localPeople.isEmpty {
+            ProgressView()
+        } else if let issue = model.contactsIssue {
+            VStack(spacing: 16) {
+                Text(issue).multilineTextAlignment(.center)
+                Button("Settings") { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            let people = model.localPeople.filter {
+                search.isEmpty || SearchText.matches(search, names: [$0.name] + $0.emails, numbers: $0.phones.map(\.n))
+            }
+            List(people) { person in
+                NavigationLink {
+                    List {
+                        ForEach(Array(person.phones.enumerated()), id: \.offset) { _, phone in
+                            HStack {
+                                Text(model.formatted(phone.n)).environment(\.layoutDirection, .leftToRight)
+                                Spacer()
+                                Button { Router.shared.compose(to: phone.n) } label: {
+                                    Image(systemName: "message.fill").accessibilityLabel(Text("Message"))
+                                }.buttonStyle(.borderless)
+                                Button { model.call(phone.n, rememberedFor: phone.n) } label: {
+                                    Image(systemName: "phone.fill").accessibilityLabel(Text("Call"))
+                                }.buttonStyle(.borderless).padding(.leading, 12)
+                            }
+                        }
+                        ForEach(Array(person.emails.enumerated()), id: \.offset) { _, email in Text(email) }
+                        Button("Manage in iPhone Contacts") { card = LocalCard(identifier: person.id) }
+                    }.navigationTitle(person.name)
+                } label: {
+                    HStack(spacing: 12) {
+                        Avatar(name: person.name, photo: nil, size: 36)
+                        Text(person.name)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .overlay { if people.isEmpty { EmptyStateView("No contacts", systemImage: "person.crop.circle") } }
+            .refreshable { await model.reloadLocalPeople() }
         }
     }
 
@@ -330,4 +403,62 @@ struct EditContactView: View {
             }
         }
     }
+}
+
+private struct LocalCard: Identifiable {
+    let id = UUID()
+    let identifier: String?
+}
+
+private struct LocalCardSheet: View {
+    let identifier: String?
+    @Environment(\.dismiss) private var dismiss
+    @State private var contact: CNContact?
+    @State private var issue: String?
+
+    var body: some View {
+        Group {
+            if let issue {
+                VStack { Text(issue); Button("Done") { dismiss() } }
+            } else if identifier == nil || contact != nil {
+                NativeContactCard(contact: contact) { dismiss() }
+            } else { ProgressView() }
+        }
+        .task {
+            guard let identifier else { return }
+            do {
+                let keys = [CNContactViewController.descriptorForRequiredKeys()]
+                contact = try await Task.detached(priority: .userInitiated) {
+                    try CNContactStore().unifiedContact(withIdentifier: identifier,
+                        keysToFetch: keys)
+                }.value
+            } catch { issue = error.localizedDescription }
+        }
+    }
+}
+
+private struct NativeContactCard: UIViewControllerRepresentable {
+    let contact: CNContact?
+    let finish: () -> Void
+    final class Coordinator: NSObject, CNContactViewControllerDelegate {
+        let finish: () -> Void
+        init(_ finish: @escaping () -> Void) { self.finish = finish }
+        @objc func close() { finish() }
+        func contactViewController(_ viewController: CNContactViewController, didCompleteWith contact: CNContact?) { finish() }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(finish) }
+    func makeUIViewController(context: Context) -> UINavigationController {
+        let vc: CNContactViewController
+        if let contact {
+            vc = CNContactViewController(for: contact)
+            vc.navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done,
+                target: context.coordinator, action: #selector(Coordinator.close))
+        } else { vc = CNContactViewController(forNewContact: nil) }
+        vc.delegate = context.coordinator
+        vc.contactStore = CNContactStore()
+        vc.allowsEditing = true
+        vc.allowsActions = false
+        return UINavigationController(rootViewController: vc)
+    }
+    func updateUIViewController(_ vc: UINavigationController, context: Context) {}
 }

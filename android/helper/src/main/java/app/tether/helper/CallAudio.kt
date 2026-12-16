@@ -373,7 +373,16 @@ object CallAudio {
         return object : Inject {
             override val name = method
             @Volatile private var written = 0L
-            override fun write(buf: ShortArray, n: Int) { val w = track.write(buf, 0, n, AudioTrack.WRITE_BLOCKING); if (w > 0) { written += w; writes++ } }
+            override fun write(buf: ShortArray, n: Int) {
+                var offset = 0
+                while (offset < n) {
+                    val w = track.write(buf, offset, n - offset, AudioTrack.WRITE_BLOCKING)
+                    if (w <= 0) break
+                    offset += w
+                    written += w
+                }
+                if (offset > 0) writes++
+            }
             override fun queuedFrames(): Int = (written - (track.playbackHeadPosition.toLong() and 0xffffffffL)).toInt()
             private val ts = android.media.AudioTimestamp()
             /** In the call-forwarding mode the timestamp runs slow (CallForward.trustsTimestamp): the play head counts there. */
@@ -730,10 +739,17 @@ object CallAudio {
     /** Whether the voice-call stream is muted by us (restored at stop and whenever the helper starts). */
     @Volatile private var streamMuted = false
 
+    private val s8MuteMarker = java.io.File("/data/local/tmp/tether-s8-v26-voice-mute")
     private fun muteVoiceStream(on: Boolean) {
+        if (on && S8Receiver.supported && !streamMuted) {
+            // Persist ownership before requesting mute. Never clear an unrelated pre-existing mute.
+            s8MuteMarker.writeText(java.io.File("/proc/sys/kernel/random/boot_id").readText().trim())
+            streamMuted = true
+        }
         // Muting STREAM_VOICE_CALL needs MODIFY_PHONE_STATE (the shell has it); an app can only lower it to index 1.
         am.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, if (on) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE, 0)
         streamMuted = on
+        if (!on && S8Receiver.supported) s8MuteMarker.delete()
     }
 
     /**
@@ -758,22 +774,31 @@ object CallAudio {
         else -> OutputAction.KEEP
     }
 
+    fun s8OutputEligible(bridged: Boolean, inCall: Boolean, speaker: Boolean,
+                         builtIn: Boolean, accessory: Boolean, ownedVirtual: Boolean): Boolean =
+        bridged && inCall && !speaker && (ownedVirtual || (builtIn && !accessory))
+
     // Only called under audioLock. Telecom may reset the stream when the far end answers.
     @Suppress("DEPRECATION")
     fun quietS8Output(bridged: Boolean = true, initial: Boolean = true): String {
-        if (Build.MODEL != "SM-G950F" || silence != Silence.SAMSUNG) return ""
+        // callfwd uses USAGE_VOICE_COMMUNICATION. Muting this stream also silences the uplink.
+        if (S8Receiver.supported || Build.MODEL != "SM-G950F" || silence != Silence.SAMSUNG) return ""
         return runCatching {
             val stream = AudioManager.STREAM_VOICE_CALL
-            val ear = bridged && audioMode() == AudioManager.MODE_IN_CALL && !headsetConnected() &&
-                !am.isSpeakerphoneOn && (Build.VERSION.SDK_INT < 31 ||
-                am.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+            val virtual = S8Receiver.supported && S8Receiver.hasRoute && S8Voice.routed()
+            val ear = s8OutputEligible(bridged, audioMode() == AudioManager.MODE_IN_CALL, am.isSpeakerphoneOn,
+                Build.VERSION.SDK_INT < 31 || am.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE,
+                !virtual && headsetConnected(), virtual)
             val muted = am.isStreamMute(stream)
             when (outputAction(ear, muted, streamMuted)) {
                 OutputAction.MUTE -> {
                     muteVoiceStream(true)
                     if (!initial) ShellEnv.log("S8 receiver mute reapplied: " + am.isStreamMute(stream))
                 }
-                OutputAction.RESTORE -> if (muted) muteVoiceStream(false) else streamMuted = false
+                OutputAction.RESTORE -> if (muted) muteVoiceStream(false) else {
+                    streamMuted = false
+                    if (S8Receiver.supported) s8MuteMarker.delete()
+                }
                 OutputAction.KEEP -> Unit
             }
             if (initial) ", S8 receiver=$ear output mute=" + am.isStreamMute(stream) else ""
@@ -997,7 +1022,20 @@ object CallAudio {
             runCatching { restoreKeys(silence).forEach { am.setParameters(it) } }
             VendorKeys.cleared()
         }
-        runCatching { if (am.isStreamMute(AudioManager.STREAM_VOICE_CALL)) { streamMuted = true; muteVoiceStream(false) } }
+        runCatching {
+            if (S8Receiver.supported) {
+                if (s8MuteMarker.exists()) {
+                    val boot = java.io.File("/proc/sys/kernel/random/boot_id").readText().trim()
+                    if (boot.length == 36 && s8MuteMarker.readText() == boot && am.isStreamMute(AudioManager.STREAM_VOICE_CALL)) {
+                        streamMuted = true
+                        muteVoiceStream(false)
+                    } else s8MuteMarker.delete()
+                }
+            } else if (am.isStreamMute(AudioManager.STREAM_VOICE_CALL)) {
+                streamMuted = true
+                muteVoiceStream(false)
+            }
+        }
         // A helper that died in a bridged call would leave the earpiece muted for the phone's own calls.
         if (silence == Silence.SAMSUNG_QUALCOMM) runCatching { am.setParameters(rxDeviceMute(false)) }
     }

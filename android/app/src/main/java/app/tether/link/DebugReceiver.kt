@@ -270,11 +270,11 @@ class DebugReceiver : BroadcastReceiver() {
         "loopback" -> loopback(app)
         "codec_bench" -> codecBench()
         "codec_bench_paced" -> codecBenchPaced()
-        // inject_ms <20..200|off>: cap of the helper's uplink playback buffer for the next calls (default 40 ms).
+        // inject_ms <20..200|off>: cap of the helper's uplink playback buffer for the next calls (default 80 ms).
         "inject_ms" -> {
             val v = intent.getStringExtra("ms")?.toIntOrNull()
             app.prefs.edit().apply { if (v == null) remove("inject_ms") else putInt("inject_ms", v.coerceIn(20, 200)) }.apply()
-            "inject_ms=${app.prefs.getInt("inject_ms", 40)}"
+            "inject_ms=${app.prefs.getInt("inject_ms", 80)}"
         }
         // inject auto|intercept|telephony_tx|policy_mix: the preferred uplink method for the next call (as Settings ›
         // Uplink method); auto also forgets the self-test's choice, as it always did.

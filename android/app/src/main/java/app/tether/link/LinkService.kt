@@ -94,7 +94,7 @@ class LinkService : Service() {
         override fun onReceive(c: Context, i: Intent) {
             when (i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
                 BluetoothAdapter.STATE_ON -> startBle()
-                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> { ble?.stop(); updateNotification() }
+                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> { ble?.stop(radioOff = true); updateNotification() }
             }
             app.hub.refresh()
         }

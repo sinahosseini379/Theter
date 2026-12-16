@@ -241,7 +241,12 @@ final class CallController: NSObject {
         provider.reportNewIncomingCall(with: uuid, update: update) { error in
             LinkJournal.shared.add("CallKit incoming report: \(error.map { "\($0)" } ?? "ok")")
             Task { @MainActor in
-                guard let error else { then(); return }
+                guard let error else {
+                    self.model.callKitNote = "تماس ورودی در CallKit ثبت شد"
+                    then()
+                    return
+                }
+                self.model.callKitNote = "خطای تماس ورودی · " + error.localizedDescription
                 NSLog("[calls] report incoming failed: %@", "\(error)")
                 // CallKit refused it (Focus filter, too many calls…): forget the binding, so that if the call is
                 // answered on the Android phone it shows up here as a started call with audio instead of a half-bound one.
@@ -590,6 +595,9 @@ final class CallController: NSObject {
 
     // MARK: from the iPhone UI
 
+    static let compactKey = "s8.useSystemCallControls"
+    static var compactCalls: Bool { UserDefaults.standard.object(forKey: compactKey) as? Bool ?? true }
+
     static let phoneRecentsKey = "callsInPhoneRecents"
     /// On by default since 2026-12-01 (calls in the Phone app as with the SIM in the iPhone); a stored "off" is kept.
     static var callsInPhoneRecents: Bool { UserDefaults.standard.object(forKey: phoneRecentsKey) as? Bool ?? true }
@@ -608,11 +616,11 @@ final class CallController: NSObject {
         finishEndTone(reportEnd: true)   // redialing during the busy tone
         let uuid = UUID()
         pendingSub = sub
-        // Show our call screen immediately (CallKit only shows system UI for incoming calls).
+        // Keep the manual return banner available when using system call controls.
         model.callScreen = CallScreen(uuid: uuid, number: clean, name: model.name(for: clean), state: "dialing",
                                       incoming: false, sub: sub)
-        model.showCallScreen = true
-        model.callScreenDismissed = false
+        model.showCallScreen = !Self.compactCalls
+        model.callScreenDismissed = Self.compactCalls
         #if DEBUG
         if AppModel.demoLinked {
             pendingOutgoing = uuid
@@ -624,6 +632,8 @@ final class CallController: NSObject {
         action.contactIdentifier = model.name(for: clean)
         request(action) { error in
             NSLog("[calls] start failed: %@", "\(error)")
+            self.model.callKitNote = "خطای تماس خروجی · " + error.localizedDescription
+            LinkJournal.shared.add("CallKit start failed: " + String((error as NSError).code))
             self.model.callScreen = nil; self.model.lastError = String(localized: "Call failed")
         }
     }
@@ -706,6 +716,15 @@ extension CallController: CXProviderDelegate {
         MainActor.assumeIsolatedCompat {
             self.performStart(action.callUUID, number: action.handle.value)
             action.fulfill()
+            let update = CXCallUpdate()
+            update.remoteHandle = action.handle
+            update.localizedCallerName = self.model.name(for: action.handle.value)
+            update.supportsDTMF = true
+            update.supportsGrouping = false
+            update.supportsUngrouping = false
+            provider.reportCall(with: action.callUUID, updated: update)
+            self.model.callKitNote = "تماس خروجی در CallKit ثبت شد"
+            LinkJournal.shared.add("CallKit start performed")
             if self.reportedConnecting.insert(action.callUUID).inserted {
                 provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: Date())
             }
@@ -714,7 +733,12 @@ extension CallController: CXProviderDelegate {
     }
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
-        MainActor.assumeIsolatedCompat { self.performAnswer(action.callUUID); action.fulfill() }
+        MainActor.assumeIsolatedCompat {
+            self.performAnswer(action.callUUID)
+            self.model.callKitNote = "پاسخ از CallKit"
+            LinkJournal.shared.add("CallKit answer performed")
+            action.fulfill()
+        }
     }
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXEndCallAction) {

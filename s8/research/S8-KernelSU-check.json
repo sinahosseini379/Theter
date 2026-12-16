@@ -1,0 +1,17 @@
+{
+  "model": "SM-G950F dreamlte",
+  "lineage": "23.2-20261026-UNOFFICIAL-dreamlte_gms",
+  "incremental": "1793040088",
+  "rom_source": "https://github.com/CakesTwix/LineageOSBuilds/releases/tag/universal8895-20261027",
+  "build": "4.4.302 g32aa592753dd",
+  "live_and_release_kernel_config_sha256": "757958634c79bf63212cf19bae55ba334f687cc49399bc83003ec1a9f0b9c4b5",
+  "release_boot_img_sha256": "c4e2f48dce8d2e90374f8a3b969b1ec97560123b51d4fc27224da7f5817b56e1",
+  "live_config": "CONFIG_KSU=y",
+  "release_kernel_ksu_version": 32704,
+  "manager_package": "me.weishu.kernelsu",
+  "installed_manager_found": false,
+  "manager_source": "https://github.com/tiann/KernelSU/releases/tag/v3.3.2",
+  "manager_apk_sha256": "6ec8cf9be90b88328e9298702b43be42c1d12f8843c34dddf8de6bee38115790",
+  "verified_signer_sha256_present_in_release_kernel": "c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6",
+  "limits": "Read-only assessment. Live boot partition inaccessible. Bootloader lock status unconfirmed. No manager install, root request, firmware write, reboot or wipe. Runtime compatibility untested."
+}

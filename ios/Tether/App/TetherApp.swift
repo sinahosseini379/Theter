@@ -1,9 +1,82 @@
+import Contacts
+import BackgroundTasks
 import Intents
 import UserNotifications
 import Perception
 import SwiftUI
 import TetherCore
 import UIKit
+
+@MainActor
+enum PhoneRefresh {
+    // A re-signer can rewrite bundle-prefixed identifiers in the packaged plist.
+    static var id: String? {
+        (Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String])?.first
+    }
+    static var registered = false
+
+    static func register() {
+        guard let id else { LinkJournal.shared.add("Refresh: missing permitted identifier"); return }
+        guard !registered else { return }
+        registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: .main) { task in
+            MainActor.assumeIsolatedCompat {
+                let model = AppModel.shared
+                schedule(model)
+                let work = Task { @MainActor in
+                    var success = false
+                    defer {
+                        UserDefaults.standard.set(Date(), forKey: "s8.lastRefresh")
+                        UserDefaults.standard.set(success, forKey: "s8.refreshOK")
+                        task.setTaskCompleted(success: success)
+                    }
+                    guard model.isPaired, !Task.isCancelled else { return }
+                    let before = model.lastPhoneReport
+                    model.link.appBecameActive()
+                    for i in 0..<32 {
+                        guard !Task.isCancelled else { return }
+                        if model.lastPhoneReport > before {
+                            success = true
+                            return
+                        }
+                        if model.linkState.isConnected && i % 8 == 0 { model.send("s8.refresh", Empty()) }
+                        try? await Task.sleep(for: .milliseconds(500))
+                    }
+                }
+                task.expirationHandler = { work.cancel() }
+            }
+        }
+        LinkJournal.shared.add(registered ? "Refresh registered" : "Refresh registration failed")
+    }
+
+    static func schedule(_ model: AppModel) {
+        guard let id, registered else {
+            model.refreshNote = id == nil ? "شناسهٔ کار پس‌زمینه در نصب موجود نیست" : "ثبت کار پس‌زمینه انجام نشد"
+            return
+        }
+        guard model.isPaired else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: id)
+            return
+        }
+        switch UIApplication.shared.backgroundRefreshStatus {
+        case .available: break
+        case .restricted: model.refreshNote = "محدود شده"; return
+        default:
+            model.refreshNote = ProcessInfo.processInfo.isLowPowerModeEnabled ? "حالت کم‌مصرف روشن است" : "در تنظیمات غیرفعال است"
+            return
+        }
+        let request = BGAppRefreshTaskRequest(identifier: id)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        do {
+            try BGTaskScheduler.shared.submit(request)
+            model.refreshNote = "در صف اجرای iOS"
+            let defaults = UserDefaults.standard
+            if let date = defaults.object(forKey: "s8.lastRefresh") as? Date {
+                let result = defaults.bool(forKey: "s8.refreshOK") ? "موفق" : "بدون پاسخ"
+                model.refreshNote += " · " + date.formatted(date: .abbreviated, time: .shortened) + " " + result
+            }
+        } catch { model.refreshNote = error.localizedDescription }
+    }
+}
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
     /// The app is being terminated while it still ran (swiped away from the foreground or a running background):
@@ -23,8 +96,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         // Create the model (and with it the CBCentralManager) right away: when iOS relaunches us in the
         // background for a Bluetooth event, state restoration needs the manager during launch.
-        Notifications.shared.setUp()
         MainActor.assumeIsolatedCompat {
+            Notifications.shared.setUp()
             _ = AppModel.shared.calls // CXProvider must exist before a call can be reported
         }
         return true
@@ -69,6 +142,20 @@ final class Router {
     /// tel: / telprompt: (as the default calling app), tether:// call links and tether://pair links. Any web page
     /// can open these, so they never dial or pair by themselves: the owner confirms.
     func open(url: URL) {
+        if url.scheme?.lowercased() == "im" {
+            let address = String(url.absoluteString.dropFirst(3)).removingPercentEncoding ?? ""
+            if let recipient = MessageRecipient.number(address) {
+                compose(to: recipient)
+            } else if address.contains("@"), address.count <= 254,
+                      address.range(of: #"^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+$"#, options: .regularExpression) != nil,
+                      let fallback = URL(string: "sms:" + address) {
+                UIApplication.shared.open(fallback)
+            } else {
+                tab = .messages
+                AppModel.shared.lastError = String(localized: "Invalid recipient")
+            }
+            return
+        }
         if PairingCode.isPairLink(url.absoluteString) {
             tab = .link
             // Never log the link: it holds the pairing token.
@@ -125,6 +212,10 @@ struct TetherApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var phase
 
+    init() {
+        if !AppModel.runningTests && !PhoneRefresh.registered { PhoneRefresh.register() }
+    }
+
     var body: some Scene {
         WindowGroup {
             // As the unit tests' host the app shows nothing: the tests drive the model, not the screens.
@@ -136,18 +227,24 @@ struct TetherApp: App {
         RootView()
             .environment(\.appModel, AppModel.shared)
             .environment(\.router, Router.shared)
+            .onReceive(NotificationCenter.default.publisher(for: .CNContactStoreDidChange)) { _ in
+                if phase == .active { Task { await AppModel.shared.reloadLocalPeople() } }
+            }
             .onOpenURL { Router.shared.open(url: $0) }
             .onContinueUserActivity("INStartCallIntent") { Router.shared.continueActivity($0) }
             .onContinueUserActivity("INStartAudioCallIntent") { Router.shared.continueActivity($0) }
             .onChangeCompat(of: phase) { p in
                 AppModel.shared.appActive = p == .active
+                if p == .background || p == .active { PhoneRefresh.schedule(AppModel.shared) }
                 if p == .active {
                     let m = AppModel.shared
+                    Task { await m.reloadLocalPeople() }
+                    m.refreshPhoneDisplay()
                     m.calls.checkCallKit()
                     m.requestSync()
                     Microphone.askIfNeeded(paired: m.isPaired, foreground: true)
                     // Coming back to the app during a call opens the call screen, like the Phone app.
-                    if let c = m.callScreen, c.state != "ended", c.state != "ringing" {
+                    if !CallController.compactCalls, let c = m.callScreen, c.state != "ended", c.state != "ringing" {
                         m.callScreenDismissed = false
                         m.showCallScreen = true
                     }

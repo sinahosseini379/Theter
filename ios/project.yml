@@ -28,6 +28,8 @@ targets:
     sources:
       - path: Tether
     dependencies:
+      - target: PhoneWidget
+        embed: true
       - package: TetherCore
         product: TetherCore
       - package: Perception
@@ -47,9 +49,27 @@ targets:
         # App (com.apple.developer.calling-app, iOS 18.2+: tel: links open this app). tools/reinstall-ios.sh first builds with
         # TETHER_ENTITLEMENTS=Tether/Resources/Tether.entitlements TETHER_COMM_NOTIFICATIONS=YES and falls back to
         # these defaults (no entitlement) when the signing service refuses it.
-        TETHER_ENTITLEMENTS: ""
+        TETHER_ENTITLEMENTS: "$(TETHER_CALLING_PROFILE)"
         TETHER_COMM_NOTIFICATIONS: "NO"
         CODE_SIGN_ENTITLEMENTS: $(TETHER_ENTITLEMENTS)
+  PhoneWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.2"
+    sources:
+      - path: PhoneWidget/PhoneWidget.swift
+      - path: Tether/App/PhoneActivity.swift
+    configFiles:
+      Debug: Config/Tether.xcconfig
+      Release: Config/Tether.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(TETHER_BUNDLE_ID).status
+        INFOPLIST_FILE: PhoneWidget/Info.plist
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) PHONE_WIDGET
+        APPLICATION_EXTENSION_API_ONLY: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
   TetherTests:
     type: bundle.unit-test
     platform: iOS

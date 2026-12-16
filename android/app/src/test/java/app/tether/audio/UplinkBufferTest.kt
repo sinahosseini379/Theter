@@ -18,8 +18,7 @@ class UplinkBufferTest {
 
     interface Policy { fun push(pcm: ShortArray, ns: Long, track: Int); fun poll(): ShortArray?; fun queued(): Int; fun underruns(n: Int) {} }
 
-    class NewPolicy : Policy {
-        val b = UplinkBuffer()
+    class NewPolicy(val b: UplinkBuffer = UplinkBuffer()) : Policy {
         override fun push(pcm: ShortArray, ns: Long, track: Int) = b.push(pcm, ns, track)
         override fun poll() = b.poll()
         override fun queued() = b.size
@@ -113,6 +112,38 @@ class UplinkBufferTest {
     // Hold-ups as measured on the reference link (2026-11-23: worst gaps 60-76 ms, a few per call): no connection event
     // for 45-62 ms, plus the 15 ms event spacing.
     private val holds = intArrayOf(45, 62, 51, 57)
+
+    @Test fun s8HandlesRepeatedBurstsWithBoundedDelay() {
+        fun trace(b: UplinkBuffer) = run(NewPolicy(b), seconds = 45, holdEveryMs = 4000,
+            holdMs = intArrayOf(90, 110, 80, 102), eventMs = 10, sinkPeriodMs = 10)
+        val before = trace(UplinkBuffer(minimumMs = 30))
+        val after = trace(UplinkBuffer(minimumMs = UplinkBuffer.S8_MIN_MS, burstProtection = true))
+        println("S8 trace before=$before after=$after")
+        assertTrue(after.underrunMs < before.underrunMs)
+        assertTrue(after.avgDelayMs < 160)
+        assertEquals(0, after.overflow)
+    }
+
+    @Test fun s8ProtectsVoicedBurstsButBoundsStaleAudio() {
+        val b = UplinkBuffer(minimumMs = UplinkBuffer.S8_MIN_MS, burstProtection = true)
+        repeat(12) { b.push(ShortArray(frame) { 8000 }, 1L + it * 1000000L) }
+        assertEquals(0, b.lateCut)
+        repeat(30) { b.push(ShortArray(frame) { 8000 }, 13000000L + it * 1000000L) }
+        assertTrue(b.lateCut > 0)
+        assertTrue(b.size <= b.target + rate * 225 / 1000)
+    }
+
+    @Test fun s8TargetRisesImmediatelyAndRelaxesAfterStableTraffic() {
+        val b = UplinkBuffer(minimumMs = UplinkBuffer.S8_MIN_MS, burstProtection = true)
+        var now = 1L
+        fun push(ms: Int) { now += ms * 1000000L; b.push(ShortArray(frame), now); b.poll() }
+        push(20); push(122)
+        assertEquals(112 * 16, b.target)
+        b.noteUnderruns(0); b.noteUnderruns(4)
+        assertEquals(135 * 16, b.target)
+        repeat(6000) { push(20); b.noteUnderruns(4) }
+        assertEquals(75 * 16, b.target)
+    }
 
     @Test fun steadyLinkKeepsDelayLowAndLosesNothing() {
         val (_, n) = compare("steady (15 ms events)") { run(it) }

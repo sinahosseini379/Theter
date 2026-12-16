@@ -18,6 +18,10 @@ with zipfile.ZipFile(fn) as z:
         for t,_,k in table(88,'HHI'):
             if types[t].startswith(b'Landroid/bluetooth/'):
                 calls.add(strings[k].decode('ascii'))
-assert {'readPhy','openGattServer','listenUsingInsecureL2capChannel'} <= calls, calls
-assert not {'connectGatt','requestConnectionPriority','setPreferredPhy'} & calls, calls
+assert {'openGattServer','listenUsingInsecureL2capChannel'} <= calls, calls
+assert not {'requestConnectionPriority'} & calls, calls
+if '--reverse-wake' in sys.argv[2:]:
+    assert {'connectGatt','discoverServices','readCharacteristic','writeCharacteristic'} <= calls, calls
+else:
+    assert 'setPreferredPhy' not in calls and 'readPhy' in calls and 'connectGatt' not in calls, calls
 print('PASS',hashlib.sha256(open(fn,'rb').read()).hexdigest())

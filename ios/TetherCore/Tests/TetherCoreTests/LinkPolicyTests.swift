@@ -5,6 +5,17 @@ import XCTest
 /// The link's retry rules: opening the app after a failure must link within seconds, and a link that keeps failing
 /// must back off instead of looping.
 final class LinkPolicyTests: XCTestCase {
+    #if canImport(CryptoKit)
+    func testSharedWifiAndHotspotSwapOrderWithoutLosingHistory() {
+        let homes = ["10.1.2.3", "10.4.5.6", "192.168.1.9"]
+        let mask: [UInt8] = [255, 255, 255, 0]
+        let hotspot = RoutePacket.prioritize(homes, local: [10, 4, 5, 7], mask: mask)
+        XCTAssertEqual(hotspot, [homes[1], homes[0], homes[2]])
+        XCTAssertEqual(RoutePacket.prioritize(hotspot, local: [10, 1, 2, 99], mask: mask), homes)
+        XCTAssertEqual(RoutePacket.prioritize(homes, local: [], mask: mask), homes)
+        XCTAssertEqual(RoutePacket.prioritize(homes, local: [192, 168, 0, 3], mask: [255, 255, 254, 0]).first, homes[2])
+    }
+    #endif
     private let t0 = Date(timeIntervalSince1970: 1_000_000)
 
     func testFirstThreeFailuresReconnectAtOnce() {

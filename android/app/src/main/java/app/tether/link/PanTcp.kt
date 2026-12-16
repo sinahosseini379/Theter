@@ -46,6 +46,7 @@ internal class PanTcp(private val app: TetherApp) {
         }
     }
 
+    val hints = RouteHints(app)
     private val active = AtomicBoolean()
     private val listeners = ConcurrentHashMap<Endpoint, ServerSocket>()
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
@@ -104,7 +105,9 @@ internal class PanTcp(private val app: TetherApp) {
                 } catch (_: java.io.IOException) { } finally { runCatching { server.close() } }
             }, "pan-accept").apply { isDaemon = true; start() }
         }
-        hosts = endpoints.filter { listeners[it]?.isClosed == false }.joinToString(",") { it.ip.hostAddress!! }
+        val bound = endpoints.filter { listeners[it]?.isClosed == false }
+        hosts = bound.joinToString(",") { it.ip.hostAddress!! }
+        hints.update(bound)
     }
     private fun remove(endpoint: Endpoint) {
         listeners.remove(endpoint)?.let { runCatching { it.close() } }
@@ -112,6 +115,7 @@ internal class PanTcp(private val app: TetherApp) {
     }
     @Synchronized fun stop() {
         active.set(false)
+        hints.unregister()
         hosts = ""
         listeners.keys.toList().forEach { remove(it) }
         sockets.forEach { runCatching { it.close() } }
