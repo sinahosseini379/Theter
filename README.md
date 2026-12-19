@@ -9,21 +9,37 @@
 <a id="files"></a>
 ## ۱. دانلود نسخه‌های هماهنگ
 
-این پروژه نسخهٔ سفارشی [Tether 1.3.8](https://github.com/amirwmr/tether/tree/v1.3.8) است. شمارهٔ نسخهٔ برنامه‌های اندروید و آیفون با هم فرق دارد. فایل‌های زیر متعلق به [ریلیز s8-v27](https://github.com/sinahosseini379/Theter/releases/tag/s8-v27) هستند.
+این پروژه نسخهٔ سفارشی [Tether 1.3.8](https://github.com/amirwmr/tether/tree/v1.3.8) است. شمارهٔ نسخهٔ برنامه‌های اندروید و آیفون با هم فرق دارد. فایل اندروید در [ریلیز s8-v28](https://github.com/sinahosseini379/Theter/releases/tag/s8-v28) و فایل‌های آیفون و ماژول‌ها در [ریلیز s8-v27](https://github.com/sinahosseini379/Theter/releases/tag/s8-v27) قرار دارند.
 
 | کاربرد | فایل | توضیح |
 |---|---|---|
-| سامسونگ | [Phone-v27.apk](https://github.com/sinahosseini379/Theter/releases/download/s8-v27/Phone-v27.apk) | شناسهٔ برنامه `app.tether.android.s8` |
+| سامسونگ | [Phone-v28.apk](https://github.com/sinahosseini379/Theter/releases/download/s8-v28/Phone-v28.apk) | شناسهٔ برنامه `app.tether.android.s8` |
 | آیفون با امضای معمولی | [Phone-v23-unsigned.ipa](https://github.com/sinahosseini379/Theter/releases/download/s8-v27/Phone-v23-unsigned.ipa) | برای iOS 17 به بالا، قبل از نصب امضا کنید |
 | آیفون با پروفایل دارای مجوز تماس و پیام | [Phone-v23-resign.ipa](https://github.com/sinahosseini379/Theter/releases/download/s8-v27/Phone-v23-resign.ipa) | جایگزین فایل قبلی، نیازمند امضای مجدد |
 | قطع صدای گوشی بالایی | [Phone-S8-Receiver-1.0.zip](https://github.com/sinahosseini379/Theter/releases/download/s8-v27/Phone-S8-Receiver-1.0.zip) | ماژول اختیاری KernelSU برای مسیر صدای S8 |
 | فریمور بلوتوث AQDG | [Phone-S8-AQDG-2.0.zip](https://github.com/sinahosseini379/Theter/releases/download/s8-v27/Phone-S8-AQDG-2.0.zip) | فقط برای ترکیب سخت‌افزار و رام تأییدشده در بخش ۵ |
 
-فایل‌های `Historical` و `S8-BLE-Check` برای عیب‌یابی و تاریخچه‌اند. برای نصب روزمره از جدول بالا استفاده کنید. پیش از نصب، هش فایل‌های دانلودشده را با [SHA256SUMS.txt](https://github.com/sinahosseini379/Theter/releases/download/s8-v27/SHA256SUMS.txt) مقایسه کنید. برای نمونه در پوشهٔ دانلود روی مک اجرا کنید و خط مربوط به همان فایل را تطبیق دهید.
+فایل‌های `Historical` و `S8-BLE-Check` برای عیب‌یابی و تاریخچه‌اند. برای نصب روزمره از جدول بالا استفاده کنید. پیش از نصب، هش فایل‌های دانلودشده را با [هش فایل‌های نسخهٔ ۲۸](https://github.com/sinahosseini379/Theter/releases/download/s8-v28/SHA256SUMS.txt) یا [هش فایل‌های نسخهٔ ۲۷](https://github.com/sinahosseini379/Theter/releases/download/s8-v27/SHA256SUMS.txt) مقایسه کنید. برای نمونه در پوشهٔ دانلود روی مک اجرا کنید و خط مربوط به همان فایل را تطبیق دهید.
 
 ```sh
-shasum -a 256 Phone-v27.apk
+shasum -a 256 Phone-v28.apk
 ```
+
+## بازیابی بلوتوث در نسخهٔ ۲۸
+
+اگر نسخهٔ ۲۷ را دارید، فقط [APK اندروید ۲۸](https://github.com/sinahosseini379/Theter/releases/download/s8-v28/Phone-v28.apk) را روی نسخهٔ قبلی نصب کنید و وضعیت دستیار صدا را بررسی کنید. آیفون ۲۳، فریمور AQDG 2.0 و ماژول Receiver 1.0 تغییری نکرده‌اند.
+
+**تست ۲۴ ساعته با نسخهٔ ۲۷** از ۱۷ تا ۱۸ دسامبر ۲۰۲۶ روی Galaxy S8 با فریمور `0xd2` انجام شد. یک قطع اتصال، ۱٬۰۶۸ تأیید دریافت و صفر کرش سرویس بلوتوث ثبت شد. الگوی قطعی هر ۴۵ ثانیه تکرار نشد. علت همان یک قطعی مشخص نیست.
+
+در نسخهٔ ۲۸، پس از خطای زمان‌انتظار در اتصال تأییدشده، سامسونگ تا دو ثانیه آیفون را جست‌وجو می‌کند. اگر آن را پیدا نکند، اتصال مستقیم به آخرین دستگاه تأییدشده را امتحان می‌کند. برای شروع اتصال مستقیم شش ثانیه فرصت در نظر گرفته شده است.
+
+| آزمایش | تا اتصال دوبارهٔ BLE | تا اولین تأیید دریافت از آیفون |
+|---|---:|---:|
+| نسخهٔ ۲۷، قطعی خودبه‌خودی در تست ۲۴ ساعته | ۹۵٫۶۶ ثانیه | ۹۸٫۳۳ ثانیه |
+| نسخهٔ ۲۸، قطع آزمایشی با Link باز | ۰٫۳۶ ثانیه | ۲٫۸۳ ثانیه |
+| نسخهٔ ۲۸، قطع آزمایشی با آیفون قفل | ۲٫۴۶ ثانیه | ۴٫۹۸ ثانیه |
+
+در نسخهٔ ۲۸ هر حالت یک بار با قطع عمدی اتصال برنامه آزمایش شد. این زمان‌ها سقف بازیابی نیستند و هنوز تست ۲۴ ساعتهٔ نسخهٔ ۲۸ انجام نشده است. [گزارش فنی و زمان‌بندی رویدادها](s8/research/S8-v28-Recovery.md)
 
 <a id="android"></a>
 ## ۲. نصب سامسونگ و راه‌اندازی دستیار صدا
@@ -109,7 +125,7 @@ ZIPها را از بخش دانلود روی حافظهٔ داخلی سامسو�
 
 ### گوشی بالایی سامسونگ · Phone S8 Receiver 1.0
 
-این ماژول را روی مدل و کارت صدای جدول بالا با نسخهٔ ۲۷ نصب کنید. «میکروفون آیفون (S8)» را در Phone روشن و دستیار صدا را بررسی کنید. در تماس منتقل‌شده، سرویس خروجی `HPOUT3 Digital Switch` را کنترل می‌کند. پس از پایان تماس یا انقضای علامت برنامه در حدود دو ثانیه، سرویس برای بازیابی وضعیت قبلی تلاش می‌کند.
+این ماژول را روی مدل و کارت صدای جدول بالا با نسخهٔ ۲۸ نصب کنید. «میکروفون آیفون (S8)» را در Phone روشن و دستیار صدا را بررسی کنید. در تماس منتقل‌شده، سرویس خروجی `HPOUT3 Digital Switch` را کنترل می‌کند. پس از پایان تماس یا انقضای علامت برنامه در حدود دو ثانیه، سرویس برای بازیابی وضعیت قبلی تلاش می‌کند.
 
 ```sh
 adb -d shell pidof receiver
@@ -179,6 +195,7 @@ The iPhone uses private IPv4 endpoints from the QR code. Android accepts TCP on 
 | v19–20 | Reverse BLE wake, authenticated receipts and recovery after network loss |
 | v23 | Phone branding, iPhone contacts, notification and signing options |
 | v24–27 | Adaptive uplink repair, staged audio routing and S8 receiver service |
+| v28 | Scan first on timeout, limit direct connection attempts and schedule BLE recovery explicitly |
 
 [Build and tests](s8/README.md) · [Historical notes](s8/history) · [Upstream documentation](UPSTREAM.md) · [MIT license](LICENSE) · [Notices](NOTICE)
 

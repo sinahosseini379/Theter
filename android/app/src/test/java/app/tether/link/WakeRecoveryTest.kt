@@ -48,4 +48,37 @@ class WakeRecoveryTest {
         repeat(2) { assertTrue(r.takeDirectAttempt()) }
         assertFalse(r.takeDirectAttempt())
     }
+
+    @Test fun timeoutScansFirstThenProbesHiddenPhone() {
+        for (status in listOf(8, 147)) {
+            val r = WakeRecovery<String>()
+            r.verified("old")
+            r.lost(status)
+            assertFalse(r.takeDirectAttempt())
+            assertEquals(2000L, r.scanMillis)
+            r.scanExpired()
+            assertTrue(r.takeDirectAttempt())
+            assertFalse(r.takeDirectAttempt())
+            assertEquals(10000L, r.scanMillis)
+            r.verified("fresh")
+            assertEquals("fresh", r.peer)
+            assertFalse(r.fastDiscovery)
+        }
+    }
+    @Test fun timeoutNeverCarriesAcrossStopOrTrustReset() {
+        val r = WakeRecovery<String>()
+        r.lost(8)
+        assertFalse(r.fastDiscovery)
+        r.verified("phone")
+        r.lost(22)
+        assertTrue(r.takeDirectAttempt())
+        r.lost(8)
+        r.stop(true)
+        assertFalse(r.fastDiscovery)
+        assertTrue(r.takeDirectAttempt())
+        r.lost(8)
+        r.stop(false)
+        assertNull(r.peer)
+        assertFalse(r.fastDiscovery)
+    }
 }

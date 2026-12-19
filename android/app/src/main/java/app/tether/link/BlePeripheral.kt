@@ -288,6 +288,8 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
     }
 
     /** Sends a 1-byte notification on the wake characteristic (wakes the iPhone app from suspension). */
+    fun testReverseLoss() = reverse.testLoss()
+
     fun wakeSubscribers() {
         reverse.wake()
         wakeSubscribers.forEach { wake(it) }

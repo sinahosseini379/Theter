@@ -16,7 +16,7 @@ Times use Tehran local time. The notes below capture individual experiments, inc
 
 The original controller revision 0x195 and Oreo 0x147 exhibited roughly 45-second drops. AQDG 0xd2 held for 421 seconds in an early run. Controller diagnostics did not identify a specific unanswered link-layer request. A previous time-limited module was interrupted on shutdown and disabled itself before 24 hours. There was also a Bluetooth timeout during the earlier audio investigation. Causality is unresolved.
 
-The new 2.0 overlay loaded automatically after reboot on December 17 before first unlock. With the Link screen open the same GATT session was observed from 00:37:11.889 to 00:40:52, with matching acknowledgements and no observed reconnect. The locked iPhone subsequently acknowledged test events. The 24-hour observation starting at 00:43:06 is **in progress at publication**. No 24-hour stability claim is made.
+The new 2.0 overlay loaded automatically after reboot on December 17 before first unlock. With the Link screen open the same GATT session was observed from 00:37:11.889 to 00:40:52, with matching acknowledgements and no observed reconnect. The locked iPhone subsequently acknowledged test events. The [completed v27 observation and v28 recovery tests](S8-v28-Recovery.md) recorded one disconnect in 24 hours on v27. The v28 controlled tests recorded a receipt after 2.831 seconds with Link visible and 4.979 seconds with the iPhone locked. The two versions were tested under different conditions.
 
 The [monitor](monitor-24h.sh) runs under Android shell in a fresh private directory. It filters Reverse events and samples GATT state approximately every two minutes. Compare opening times, process changes, state transitions and matched receipts. A quiet interval alone does not prove a disconnect. Reboot, process death or sleep may interrupt coverage. No personal message databases, raw captures, device identifiers or signing keys are needed.
 
@@ -46,4 +46,4 @@ The [monitor](monitor-24h.sh) runs under Android shell in a fresh private direct
 - [Galaxy S8 Bluetooth UART and RSSI test](S8-UART-RSSI.md)
 - [Tether S8 v20 Dual · Locked iPhone recovery](S8-v20-Dual.md)
 
-The [independent BLECheck source](../ble-check) reproduces the baseline without Phone. The release archive includes historical patches and binaries for comparison only.
+The [independent BLECheck source](../ble-check) reproduces the baseline without Phone. The v27 release archive includes historical patches and binaries for comparison only.

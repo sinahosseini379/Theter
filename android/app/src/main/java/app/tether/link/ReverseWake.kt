@@ -21,6 +21,7 @@ internal class ReverseWake(private val ctx: Context) {
     private var secret: ByteArray? = null
     private val cccd = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     private val delivery = WakeDelivery()
+    private var connected = false
     private var ready = false
     private var subscribed = false
     private var attempt = 0L
@@ -29,6 +30,21 @@ internal class ReverseWake(private val ctx: Context) {
     private var next = 0L
     private val recovery = WakeRecovery<BluetoothDevice>()
     private val lastDevice get() = recovery.peer
+    private var recoveryLock: PowerManager.WakeLock? = null
+    private fun releaseRecoveryLock() {
+        runCatching { recoveryLock?.let { if (it.isHeld) it.release() } }
+        recoveryLock = null
+    }
+    private fun lost(status: Int) {
+        recovery.lost(status)
+        if (!recovery.fastDiscovery) return
+        releaseRecoveryLock()
+        recoveryLock = runCatching {
+            ctx.getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Phone:BleRecovery")
+                .apply { acquire(12_000L) }
+        }.getOrNull()
+    }
     private val retryKnownPeer = Runnable {
         if (enabled && link == null && scan != null && lastDevice != null) {
             stopScan()
@@ -40,26 +56,35 @@ internal class ReverseWake(private val ctx: Context) {
     private fun note(msg: String) { Log.i("Tether", "Reverse: $msg") }
     private fun stopScan() {
         handler.removeCallbacks(retryKnownPeer)
-        runCatching { scan?.stopScan(scanner) }
+        val previous = activeScanner
+        activeScanner = null
+        if (previous != null) runCatching { scan?.stopScan(previous) }
         scan = null
     }
+    private val reconnect = Runnable { poll() }
+    private fun schedule(delay: Long) {
+        handler.removeCallbacks(reconnect)
+        next = SystemClock.elapsedRealtime() + delay
+        if (enabled) handler.postDelayed(reconnect, delay)
+    }
     private fun close() {
-        val retry = enabled && secret != null && lastDevice != null
+        val retry = enabled && lastDevice != null
         val old = link
         link = null
         pipe = null
         secret = null
         delivery.disconnected()
         second = null
+        connected = false
         ready = false
         subscribed = false
         runCatching { old?.disconnect() }
         runCatching { old?.close() }
-        next = SystemClock.elapsedRealtime() + if (retry) 150 else 4000
-        if (retry) handler.postDelayed({ poll() }, 200)
+        schedule(if (retry) 200 else 4000)
     }
     fun stop(radioOff: Boolean) { handler.post {
         enabled = false
+        releaseRecoveryLock()
         stopScan()
         close()
         recovery.stop(radioOff)
@@ -78,32 +103,46 @@ internal class ReverseWake(private val ctx: Context) {
             val last = lastDevice
             if (last != null && recovery.takeDirectAttempt()) {
                 note("retrying verified peer")
-                connect(last)
+                connect(last, direct = true)
                 return@post
             }
             val s = ctx.getSystemService(BluetoothManager::class.java).adapter?.bluetoothLeScanner ?: return@post
+            val scanner = newScanner()
+            activeScanner = scanner
             scan = s
             s.startScan(listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(service)).build()),
-                ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build(), scanner)
+                ScanSettings.Builder().setScanMode(if (recovery.fastDiscovery) ScanSettings.SCAN_MODE_LOW_LATENCY else ScanSettings.SCAN_MODE_BALANCED).build(), scanner)
             // iOS hides service UUIDs from Android while advertising in the background.
             if (last != null) handler.postDelayed(retryKnownPeer, recovery.scanMillis)
             note("scanning")
-        }.onFailure { stopScan(); note("scan unavailable") }
+        }.onFailure { scanFailed("scan unavailable") }
     } }
-    private val scanner = object : ScanCallback() {
-        override fun onScanFailed(errorCode: Int) { handler.post { stopScan(); next = SystemClock.elapsedRealtime() + 10000; note("scan error $errorCode") } }
+    private fun scanFailed(reason: String) {
+        stopScan()
+        note(reason)
+        if (lastDevice != null) recovery.scanExpired()
+        schedule(if (lastDevice == null) 10_000 else 1000)
+    }
+    private var activeScanner: ScanCallback? = null
+    private fun newScanner(): ScanCallback = object : ScanCallback() {
+        override fun onScanFailed(errorCode: Int) { handler.post { if (activeScanner === this) scanFailed("scan error $errorCode") } }
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             handler.post {
-                if (scan == null || !enabled || link != null) return@post
+                if (activeScanner !== this || scan == null || !enabled || link != null) return@post
                 stopScan()
+                if (recovery.fastDiscovery) recovery.scanExpired()
                 note("found")
                 connect(result.device)
             }
         }
     }
-    private fun connect(device: BluetoothDevice) {
-        val g = runCatching { device.connectGatt(ctx, false, callbacks, BluetoothDevice.TRANSPORT_LE) }.getOrNull() ?: return
+    private fun connect(device: BluetoothDevice, direct: Boolean = false) {
+        val g = runCatching { device.connectGatt(ctx, false, callbacks, BluetoothDevice.TRANSPORT_LE) }.getOrNull()
+        if (g == null) { schedule(1000); return }
         link = g
+        if (direct) handler.postDelayed({
+            if (link === g && !connected) { note("direct probe expired"); close() }
+        }, 6000)
         handler.postDelayed({ if (link === g && !ready) { note("setup expired"); close() } }, 18000)
     }
     private fun step(g: BluetoothGatt, action: () -> Boolean) {
@@ -114,7 +153,11 @@ internal class ReverseWake(private val ctx: Context) {
     private val callbacks = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) = step(g) {
             note("state $newState status $status")
-            if (status != 0 || newState != BluetoothProfile.STATE_CONNECTED) return@step false
+            if (status != 0 || newState != BluetoothProfile.STATE_CONNECTED) {
+                if (ready && secret != null) lost(status)
+                return@step false
+            }
+            connected = true
             // Keep both directions on the S8's legacy LE PHY.
             runCatching { g.setPreferredPhy(BluetoothDevice.PHY_LE_1M_MASK,
                 BluetoothDevice.PHY_LE_1M_MASK, BluetoothDevice.PHY_OPTION_NO_PREFERRED) }
@@ -177,12 +220,21 @@ internal class ReverseWake(private val ctx: Context) {
         startDelivery(false)
     }
     private fun startDelivery(notify: Boolean): Boolean {
+        releaseRecoveryLock()
         ready = true
         subscribed = notify
         if (delivery.pending) note("resuming queued wake")
         delivery.enqueue()
         return send()
     }
+    // DUMP-only test path. Exercise recovery without toggling the system adapter.
+    fun testLoss() { handler.post {
+        if (ready && secret != null && enabled && link != null) {
+            note("test loss")
+            lost(8)
+            close()
+        } else note("test skipped")
+    } }
     fun wake() { handler.post {
         if (!enabled) return@post
         delivery.enqueue()
