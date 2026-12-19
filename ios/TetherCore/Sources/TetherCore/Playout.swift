@@ -509,3 +509,37 @@ public final class PlayoutBuffer: @unchecked Sendable {
     /// Drops the queued audio and starts the arrival statistics again (audio queue; e.g. after an interruption).
     public func reset() { lastLargeGap = 0; burstLast = 0; burstPeak = 0; burstHold = 0; recoveryCredit = 0; ring.clear(); lock.lock(); primed = false; concealRun = 0; fadeIn = true; lock.unlock(); restartArrivals() }
 }
+
+/// 20 ms mono uplink frames. Gentle low-cut, downward expansion in pauses,
+/// and bounded gain with a soft peak ceiling. Never used on muted audio.
+public struct SpeechShaper: Sendable {
+    private var x = 0.0, y = 0.0, gain = 1.0, floor = 70.0
+    public init() {}
+    public mutating func process(_ pcm: inout [Int16], rate: Int) {
+        guard !pcm.isEmpty, rate > 0 else { return }
+        let pole = exp(-2 * Double.pi * 85 / Double(rate))
+        var power = 0.0
+        for i in pcm.indices {
+            let v = Double(pcm[i])
+            y = pole * (y + v - x)
+            x = v
+            power += y*y
+            pcm[i] = Int16(clamping:Int(y))
+        }
+        let rms = sqrt(power/Double(pcm.count))
+        if rms < 400 { floor += (max(30,min(180,rms))-floor) * 0.04 }
+        let target: Double
+        if rms < floor*1.6 { target = 0.32 }
+        else if rms < 450 { target = 1 }
+        else { target = max(0.65,min(1.7,3000/rms)) }
+        let next = gain + (target-gain) * (target < gain ? 0.4 : (gain < 1 ? 0.8 : 0.07))
+        let step = (next-gain)/Double(pcm.count)
+        for i in pcm.indices {
+            gain += step
+            var v = Double(pcm[i])*gain
+            if abs(v)>24000 { v = (v<0 ? -1 : 1)*(24000+8000*tanh((abs(v)-24000)/8000)) }
+            pcm[i] = Int16(clamping:Int(v))
+        }
+        gain = next
+    }
+}

@@ -221,6 +221,12 @@ class LinkService : Service() {
         .put("paired", org.json.JSONArray(app.keys.centrals().map { it.name }))
 
     /** Stops and starts the BLE peripheral (debug: after `l2cap on|off`). */
+    fun restartTransports() {
+        if (running !== this) return
+        pan?.stop()
+        pan = PanTcp(app).also { it.start() }
+        restartBle()
+    }
     fun restartBle() { ble?.stop(); ble?.start() }
 
     companion object {

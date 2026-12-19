@@ -2,11 +2,11 @@
 
 Use the repository as checked out. The cumulative patches described in the historical notes are already applied. The Android app ID is `app.tether.android.s8`. The builds are experimental. Keep signing files, local config and pairing data private.
 
-## Phone v28 and v23
+## Phone v41
 
-[Android APK](https://github.com/sinahosseini379/Theter/releases/tag/s8-v28) · [iPhone and modules](https://github.com/sinahosseini379/Theter/releases/tag/s8-v27) · [Research index](research/README.md) · [Receiver](receiver-trial/README.md) · [Bluetooth](aqdg-persistent/README.md)
+[Phone v41 APK and iOS packages](https://github.com/sinahosseini379/Theter/releases/tag/s8-v41) · [Optional modules](https://github.com/sinahosseini379/Theter/releases/tag/s8-v27) · [Research index](research/README.md) · [Receiver](receiver-trial/README.md) · [Bluetooth](aqdg-persistent/README.md)
 
-Use Phone v28 on the S8 and sign one v23 IPA with its widget. Re-signing with a different identity can require pairing again. The default calling and messaging capabilities require a compatible provisioning profile. For status without Dynamic Island select the silent notification in Link. It can be dismissed.
+Install v41 on both devices. See [direct Bluetooth tests](research/S8-v41-Direct.md). Keep the widget extension when signing. Re-signing with a different identity can require pairing again. The default calling and messaging capabilities require a compatible provisioning profile. For status without Dynamic Island select the silent notification in Link. It can be dismissed.
 
 Install the two optional ZIPs separately through KernelSU on the tested device only. Reboot with no call underway. Verify the HCI revision and test a non-sensitive call before relying on the setup. Firmware authenticity has not been independently verified. The older patch is device-specific and may cause Bluetooth instability. Disable the relevant module and reboot to roll back.
 
@@ -18,7 +18,7 @@ Use JDK 17, Android SDK 36 and the [upstream build prerequisites](../docs/BUILD.
 
 ```sh
 cd android
-./gradlew :app:assembleRelease :app:testDebugUnitTest
+./gradlew :app:assembleRelease :app:testDebugUnitTest :helper:testDebugUnitTest
 python3 ../s8/verify-classic.py app/build/outputs/apk/release/app-release.apk --reverse-wake
 ```
 

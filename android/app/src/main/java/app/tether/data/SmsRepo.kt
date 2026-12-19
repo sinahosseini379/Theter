@@ -173,13 +173,15 @@ class SmsRepo(private val ctx: Context) {
      * Sends a text. As a non-default SMS app, the system writes the sent message to the provider for us.
      * [dryRun] skips the radio entirely (tests).
      */
-    fun send(to: String, body: String, sub: Int?, requestId: Int, dryRun: Boolean = false): String? {
+    fun send(to: String, body: String, sub: Int?, requestId: Int, dryRun: Boolean = false, strictSub: Boolean = false): String? {
         if (to.isBlank() || body.isEmpty()) return "empty recipient or body"
         if (dryRun) return null
         val mgr = try {
             val base = if (Build.VERSION.SDK_INT >= 31) ctx.getSystemService(SmsManager::class.java)
                 else @Suppress("DEPRECATION") SmsManager.getDefault()
-            val subId = (ctx.applicationContext as TetherApp).sims.resolveSub(sub, forSms = true)
+            val repo = (ctx.applicationContext as TetherApp).sims
+            if (strictSub && (sub == null || sub < 0 || !repo.sims().any { it.optInt("sub",-1) == sub })) return "selected SIM unavailable"
+            val subId = if (strictSub) requireNotNull(sub) else repo.resolveSub(sub, forSms = true)
                 ?: SubscriptionManager.INVALID_SUBSCRIPTION_ID
             if (subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
                 if (Build.VERSION.SDK_INT >= 31) base.createForSubscriptionId(subId)

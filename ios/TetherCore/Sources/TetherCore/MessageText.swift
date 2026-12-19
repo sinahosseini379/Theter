@@ -227,3 +227,95 @@ public enum MessageText {
         return false
     }
 }
+
+public enum SmsFolder: String, CaseIterable, Sendable {
+    case all = "همه", people = "شخصی", bank = "بانکی", codes = "کد ورود", offers = "تبلیغاتی", suspect = "مشکوک"
+    public static func classify(_ text:String, sender:String = "") -> Self {
+        let s = (sender+" "+text).lowercased().replacingOccurrences(of:"ي",with:"ی").replacingOccurrences(of:"ك",with:"ک")
+        func has(_ terms:[String])->Bool { terms.contains { s.contains($0) } }
+        if has(["bit.ly/","tinyurl.com/","http://","https://"]) && has(["جایزه","ابلاغیه","توقیف","یارانه","برنده","پرداخت فوری","claim now","verify account","تعلیق"]) { return .suspect }
+        if OTPExtractor.extract(text) != nil { return .codes }
+        if has(["بانک","برداشت","واریز","مانده حساب","موجودی","تراکنش","پایا","debit","credited","bank","balance:"]) { return .bank }
+        if has(["لغو ۱۱","لغو11","لغو 11","تخفیف","فروش ویژه","حراج","جشنواره","discount","unsubscribe","% off"]) { return .offers }
+        return .people
+    }
+}
+
+
+public struct PhoneInsight: Sendable {
+    public let amount: String?
+    public let balance: String?
+    public let details: [String]
+    public let risk: String?
+    public let replies: [String]
+    public let banking: Bool
+    public static func latin(_ s:String) -> String {
+        String(s.map { c -> Character in
+            if let d = c.wholeNumberValue, d < 10 { return Character(String(d)) }
+            return c
+        }).replacingOccurrences(of:"ي",with:"ی").replacingOccurrences(of:"ك",with:"ک")
+    }
+    public static func digits(_ s:String) -> String { latin(s).filter { $0.isNumber } }
+    public static func mobile(_ s:String) -> String? {
+        var n = latin(s).filter { !" ()-".contains($0) }
+        if n.hasPrefix("+98") { n = "0"+n.dropFirst(3) }
+        if n.hasPrefix("0098") { n = "0"+n.dropFirst(4) }
+        guard n.range(of:"^09[0-9]{9}$",options:.regularExpression) != nil else { return nil }
+        return n
+    }
+    private static let money = try! NSRegularExpression(pattern:#"(برداشت|واریز|خرید|مبلغ|انتقال|مانده(?: حساب)?|موجودی|balance|debit|credit)?[ \t:=+\-]*([0-9]+(?:[,٬،][0-9]{3})*)[ \t]*(ریال|تومان|IRR)?"#,options:.caseInsensitive)
+    private static let entities = try! NSRegularExpression(pattern:#"(?<![0-9])(?:(?:\+98|0098|0)[ -]?[1-9][0-9]{2}[ -]?[0-9]{3}[ -]?[0-9]{4}|0[1-8][0-9][ -]?[0-9]{8}|(?:13|14|19|20)?[0-9]{2}[/.-][0-9]{1,2}[/.-][0-9]{1,2}|[0-9]{1,2}\s+(?:فروردین|اردیبهشت|خرداد|تیر|مرداد|شهریور|مهر|آبان|آذر|دی|بهمن|اسفند)|(?:نشانی|آدرس|خیابان|بلوار|کوچه)[:\s][^\n]{3,150})(?![0-9])"#)
+    public init(_ body:String, sender:String = "") {
+        let s = Self.latin(body).lowercased()
+        let ns = s as NSString, range = NSRange(location:0,length:ns.length)
+        let folder = SmsFolder.classify(body,sender:sender)
+        var a:String?, b:String?
+        for match in Self.money.matches(in:s,range:range) {
+            func part(_ i:Int)->String { let r = match.range(at:i); return r.location == NSNotFound ? "" : ns.substring(with:r) }
+            let key = part(1), unit = part(3)
+            if key.isEmpty && unit.isEmpty { continue }
+            let value = part(2)+(unit.isEmpty ? "" : " "+unit)
+            if key.hasPrefix("مانده") || key == "موجودی" || key == "balance" { b = value }
+            else if a == nil { a = value }
+        }
+        amount = a; balance = b
+        banking = folder == .bank || b != nil || (a != nil && s.contains("خرید"))
+        details = Self.entities.matches(in:s,range:range).prefix(10).map { ns.substring(with:$0.range) }
+        func has(_ terms:[String])->Bool { terms.contains { s.contains($0) } }
+        let url = has(["http://","https://","www.","bit.ly/","tinyurl.com/"])
+        if folder == .suspect || (url && has(["رمز","ورود","ابلاغ","پرداخت","مسدود","فوری","جایزه","login","verify","password"])) {
+            risk = "لینک همراه درخواست حساس یا فوری است. از مسیر رسمی بررسی کنید."
+        } else if has(["bit.ly/","tinyurl.com/","xn--","\u{202e}"]) {
+            risk = "نشانی کوتاه یا نویسهٔ گمراه‌کننده تشخیص داده شد."
+        } else { risk = nil }
+        if risk != nil || banking || folder == .codes || folder == .offers {
+            replies = []
+        } else if has(["کجایی","می‌رسی","میرسی"]) { replies = ["در راهم","زمان رسیدن رو خبر می‌دم"] }
+        else if has(["زنگ","تماس","call me"]) { replies = ["بعداً تماس می‌گیرم","الان امکان تماس ندارم"] }
+        else if has(["؟","?"]) { replies = ["بله","خیر","بررسی می‌کنم و خبر می‌دم"] }
+        else { replies = ["ممنون","دریافت شد","بعداً جواب می‌دم"] }
+    }
+}
+
+public enum ReplyGate {
+    public static func target(_ m:Sms, allowed:[String], now:Int64, last:Int64?, since:Int64) -> String? {
+        guard m.incoming, !m.read, m.id > 0, m.sub != nil, m.date >= since, m.date <= now, now - m.date <= 90000,
+              let n = PhoneInsight.mobile(m.addr), allowed.contains(n), last.map({ now >= $0 && now - $0 >= 86400000 }) ?? true,
+              !PhoneInsight(m.body,sender:m.addr).replies.isEmpty else { return nil }
+        return n
+    }
+}
+
+public struct AudioWatch: Sendable {
+    public private(set) var attempts = 0
+    private var consecutive = 0
+    private var after: UInt64 = 0
+    public init() {}
+    public mutating func check(at t:UInt64, capture:Bool, receive:Bool, active:Bool) -> Bool {
+        guard active, t >= after, attempts < 2, capture != receive else { consecutive = 0; return false }
+        consecutive += 1
+        guard consecutive >= 4 else { return false }
+        attempts += 1; consecutive = 0; after = t + 20000000000
+        return true
+    }
+}

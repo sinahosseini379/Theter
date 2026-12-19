@@ -109,6 +109,42 @@ final class CallAudio: @unchecked Sendable {
 
     private unowned let model: AppModel
     private let link: TetherLink
+    func liveQuality() async -> String? {
+        await withCheckedContinuation { result in
+            q.async { [weak self] in
+                guard let self, self.running, self.stats.frames > 0 else { result.resume(returning:nil); return }
+                let s = self.stats
+                let loss = 100 * Double(s.lost)/Double(max(1,s.frames+s.lost))
+                let jitter = self.jitterSum/Double(max(1,s.frames-1))
+                let delay = self.link.lastRoundTripMs.map { "\($0) ms" } ?? "—"
+                let stalled = self.lastArrival > 0 && DispatchTime.now().uptimeNanoseconds > self.lastArrival + 2_500_000_000
+                let summary = String(format:"RTT %@  ·  Jitter %.0f ms  ·  Loss %.1f%%",delay,jitter,loss)
+                result.resume(returning:stalled ? "دریافت صدا متوقف شده" : summary)
+            }
+        }
+    }
+    private var watch = AudioWatch()
+    private var nextSample: UInt64 = 0
+    private var sentSample: UInt16 = 0
+    private var receivedSample: UInt64 = 0
+    private var gaps = 0
+    private func monitorStream() -> Bool {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard now >= nextSample else { return false }
+        nextSample = now + 1_000_000_000
+        let active = running && sessionActive && uplinkOpen && phoneTakesUplink && !muted && remote != nil &&
+            !UserDefaults.standard.bool(forKey:"phone.noRepair")
+        let retry = watch.check(at:now,capture:seq != sentSample,receive:lastArrival != receivedSample,active:active)
+        sentSample = seq; receivedSample = lastArrival
+        guard retry else { return false }
+        LinkJournal.shared.add("call audio: asymmetric stream, rebuilding local audio")
+        stopLocked(rebuild:true)
+        engine = AVAudioEngine()
+        startLocked(rebuild:true)
+        return true
+    }
+    private var shaper = SpeechShaper()
+    private var cleanVoice = false
     private let q = DispatchQueue(label: "tether.audio", qos: .userInteractive)
     private var engine = AVAudioEngine()
     private var source: AVAudioSourceNode?
@@ -413,6 +449,10 @@ final class CallAudio: @unchecked Sendable {
         }
         captureAcc.removeAll()
         // `seq` keeps counting across engine restarts (route changes): the Android phone drops frames whose number goes back.
+        shaper = SpeechShaper()
+        cleanVoice = UserDefaults.standard.bool(forKey:"phone.clean")
+        if !rebuild { watch = AudioWatch(); gaps = 0; sentSample = seq; receivedSample = 0 }
+        nextSample = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
         if !rebuild { lastArrival = 0; jitterSum = 0; stats = Stats() }
         // Read the same way as in routeEvent (from the engine itself, #15): mixing the engine's and the session's
         // values made every route event look like a format change (other channel counts with voice processing).
@@ -563,6 +603,14 @@ final class CallAudio: @unchecked Sendable {
         let snapshot = stats
         let concealedMs = Double(playout.concealedSamples) / playRate * 1000
         let rtt = link.lastRoundTripMs.map { "\($0) ms" } ?? "-"
+        if snapshot.frames > 0 && !Self.echoTest {
+            let d = UserDefaults.standard
+            let key = "phone.reports"
+            var rows = (try? JSONDecoder().decode([String].self,from:Data((d.string(forKey:key) ?? "[]").utf8))) ?? []
+            let info = "\(Date().formatted())\nRTT \(rtt) · Jitter \(Int(snapshot.jitterMs)) ms\nافت \(snapshot.lost) بسته · وقفهٔ دریافت بالای نیم ثانیه \(gaps)\nبیشترین فاصله \(Int(snapshot.worstGapMs)) ms · تلاش بازیابی \(watch.attempts)"
+            rows.insert(info,at:0)
+            if let encoded = try? JSONEncoder().encode(Array(rows.prefix(20))) { d.set(String(decoding:encoded,as:UTF8.self),forKey:key) }
+        }
         // Call statistics in the Link log: what a real call measured on this iPhone.
         let spreadMs = Double(playout.jitterFloor) / playRate * 1000
         if playout.concealedFrames > 0 { NSLog("[audio] %d lost frames filled by Opus concealment", playout.concealedFrames) }
@@ -598,6 +646,7 @@ final class CallAudio: @unchecked Sendable {
         if lastArrival != 0 && now > lastArrival {
             let gap = Double(now - lastArrival) / 1e6
             jitterSum += abs(gap - 20)
+            if gap >= 500 { gaps += 1 }
             stats.worstGapMs = max(stats.worstGapMs, gap)
         }
         lastArrival = now
@@ -628,6 +677,7 @@ final class CallAudio: @unchecked Sendable {
     }
 
     private func drainCapture() {
+        if running && monitorStream() { return }
         if Self.trace, running { pumps += 1; if pumps % 400 == 0 { traceLine() } }
         guard running, let coder, let conv = captureConverter, let format = captureFormat, let mono = captureMono else { return }
         let n = captureRing.available
@@ -652,8 +702,10 @@ final class CallAudio: @unchecked Sendable {
         }
         let silent = muted
         while captureAcc.count >= frame {
-            let chunk = silent ? [Int16](repeating: 0, count: frame) : Array(captureAcc.prefix(frame))
+            var chunk = silent ? [Int16](repeating: 0, count: frame) : Array(captureAcc.prefix(frame))
             captureAcc.removeFirst(frame)
+            if cleanVoice && !silent { shaper.process(&chunk,rate:Int(coder.rate)) }
+            if silent { shaper = SpeechShaper() }
             if let payload = coder.encode(chunk) {
                 link.sendAudio(AudioFrame(codec: coder.id, seq: seq, payload: payload))
                 seq &+= 1

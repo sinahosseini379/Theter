@@ -149,3 +149,21 @@ public enum WakeCheck {
     /// The session did not answer: nothing arrived since the wake.
     public static func stale(lastReceived: Date, wokenAt: Date) -> Bool { lastReceived < wokenAt }
 }
+
+
+/// The deadline covers the entire network search, not each candidate address.
+/// An established session always wins, including during a call.
+struct DirectLinkPolicy {
+    enum Action { case bluetooth, network, wait, stay }
+    private(set) var direct = false
+    mutating func begin() { direct = true }
+    mutating func end() { direct = false }
+    func delay(wifiUnavailable:Bool) -> TimeInterval {
+        direct ? 18 : (wifiUnavailable ? 1 : 6)
+    }
+    func expired(paired:Bool, pairing:Bool, connected:Bool, setup:Bool, wifiUnavailable:Bool) -> Action {
+        guard paired, !pairing, !connected else { return .stay }
+        if setup || (direct && wifiUnavailable) { return .wait }
+        return direct ? .network : .bluetooth
+    }
+}

@@ -1,5 +1,49 @@
 import ActivityKit
 import Foundation
+import WidgetKit
+
+struct PhoneSnapshot: Codable, Equatable {
+    var checked: Date
+    var online: Bool
+    var power: Int?
+    var charging: Bool
+    var one: Int?
+    var two: Int?
+    var missed: Int
+    var unread: Int
+    static var group: String { Bundle.main.object(forInfoDictionaryKey:"PhoneGroup") as? String ?? "" }
+    static var shared: UserDefaults? {
+        guard !group.isEmpty, FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) != nil else { return nil }
+        return UserDefaults(suiteName:group)
+    }
+    static var current: Self? {
+        guard let data = shared?.data(forKey:"summary") else { return nil }
+        return try? JSONDecoder().decode(Self.self,from:data)
+    }
+    #if !PHONE_WIDGET
+    @MainActor static func update(_ m: AppModel) {
+        guard let defaults = shared else { return }
+        guard m.isPaired else {
+            defaults.removeObject(forKey:"summary")
+            WidgetCenter.shared.reloadTimelines(ofKind:"PhoneSummary")
+            return
+        }
+        let status = m.liveStatus
+        let now = Date()
+        let value = Self(checked:now,online:m.linkState.isConnected,power:status?.battery,charging:status?.charging == true,
+                         one:status?.sims.first { $0.slot == 0 }?.signal, two:status?.sims.first { $0.slot == 1 }?.signal,
+                         missed:m.missedCount,unread:m.unreadTotal)
+        if var previous = current {
+            let age = now.timeIntervalSince(previous.checked)
+            previous.checked = now
+            if previous == value && age < 240 { return }
+        }
+        defaults.set(try? JSONEncoder().encode(value),forKey:"summary")
+        WidgetCenter.shared.reloadTimelines(ofKind:"PhoneSummary")
+    }
+    #endif
+}
+
 
 @available(iOS 16.2, *)
 struct PhoneActivity: ActivityAttributes {
@@ -129,6 +173,7 @@ private enum PhoneDisplay {
 extension AppModel {
     func refreshPhoneDisplay(heartbeat: Bool = false, force: Bool = false) {
         guard !Self.runningTests, !Self.demoMode else { return }
+        PhoneSnapshot.update(self)
         if #available(iOS 16.2, *) {
             if force { PhoneDisplay.lastNotice = "" }
             PhoneDisplay.refresh(self, heartbeat: heartbeat)

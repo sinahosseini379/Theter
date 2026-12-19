@@ -38,8 +38,43 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
 
     /// Shown as a communication notification, the way Messages does it: the sender's photo (or monogram)
     /// on the left, their name as the title, grouped per conversation.
+    private var redact: Bool { UserDefaults.standard.bool(forKey:"phone.lock") || UserDefaults.standard.bool(forKey:"phone.hide") }
+    func cancelConnectionAlert() {
+        center.removePendingNotificationRequests(withIdentifiers:["phone.lost"])
+        center.removeDeliveredNotifications(withIdentifiers:["phone.lost"])
+    }
+    func health(_ key:String,_ problem:Bool,_ text:String) {
+        let id = "phone.health." + key
+        let d = UserDefaults.standard
+        guard problem else {
+            d.removeObject(forKey:id)
+            center.removeDeliveredNotifications(withIdentifiers:[id])
+            return
+        }
+        guard !d.bool(forKey:id) else { return }
+        d.set(true,forKey:id)
+        let content = UNMutableNotificationContent()
+        content.title = "Phone"; content.body = text; content.sound = .default
+        center.add(UNNotificationRequest(identifier:id,content:content,trigger:nil))
+    }
+    func connectionLost() {
+        guard UserDefaults.standard.bool(forKey:"phone.alert") else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Phone"
+        content.body = "اتصال به سامسونگ بیش از دو دقیقه قطع است. Link را بررسی کنید."
+        content.sound = .default
+        center.add(UNNotificationRequest(identifier:"phone.lost",content:content,trigger:UNTimeIntervalNotificationTrigger(timeInterval:120,repeats:false)))
+    }
     func showSms(_ m: Sms, from name: String, photo: String? = nil, sim: String? = nil) {
         let content = UNMutableNotificationContent()
+        if redact {
+            content.title = "Phone"
+            content.body = "پیامک جدید"
+            content.sound = .default
+            content.userInfo = ["thread":m.thread]
+            center.add(UNNotificationRequest(identifier:"sms-\(m.id)",content:content,trigger:nil))
+            return
+        }
         content.title = name
         if let sim { content.subtitle = sim }   // which SIM it came in on (two SIMs only)
         content.sound = .default
@@ -125,6 +160,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo
+        if redact && [Self.copyAction, Self.replyAction].contains(response.actionIdentifier) { completionHandler(); return }
         switch response.actionIdentifier {
         case Self.copyAction:
             UIPasteboard.general.string = info["code"] as? String

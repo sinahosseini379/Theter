@@ -24,6 +24,12 @@ object Net {
 
     fun state(): JSONObject {
         val o = JSONObject()
+        if (android.os.Build.MODEL == "SM-G950F") {
+            val revision = sh("sh","-c","timeout 2 dumpsys bluetooth_manager | grep -m1 hci_revision")
+            Regex("0x[0-9a-fA-F]+").find(revision)?.let { o.put("firmware", it.value) }
+            val receiver = sh("sh","-c","ps -A -o ARGS | grep -E '^([.]/)?receiver serve$' | head -1")
+            o.put("receiverRunning",receiver == "receiver serve" || receiver == "./receiver serve")
+        }
         val dataSub = dataSub()
         o.put("data", dataOn(dataSub))
         // Which SIM carries mobile data (subscription id, as in the status message's sims[].sub).

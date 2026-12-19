@@ -55,7 +55,6 @@ private struct PhoneCard: View {
     }
 }
 
-@main
 struct PhoneWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: PhoneActivity.self) { context in
@@ -72,4 +71,67 @@ struct PhoneWidget: Widget {
             }
         }
     }
+}
+
+private struct SummaryEntry: TimelineEntry {
+    let date: Date
+    let snapshot: PhoneSnapshot?
+}
+private struct SummaryProvider: TimelineProvider {
+    func placeholder(in context: Context) -> SummaryEntry { SummaryEntry(date:Date(),snapshot:nil) }
+    func getSnapshot(in context: Context, completion: @escaping (SummaryEntry)->Void) {
+        completion(SummaryEntry(date:Date(),snapshot:PhoneSnapshot.current))
+    }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<SummaryEntry>)->Void) {
+        let now = Date()
+        let snapshot = PhoneSnapshot.current
+        var entries = [SummaryEntry(date:now,snapshot:snapshot)]
+        if let expiry = snapshot?.checked.addingTimeInterval(301), expiry > now {
+            entries.append(SummaryEntry(date:expiry,snapshot:snapshot))
+        }
+        completion(Timeline(entries:entries,policy:.after(now.addingTimeInterval(900))))
+    }
+}
+private struct SummaryView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: SummaryEntry
+    @ViewBuilder private var card: some View {
+        if let s = entry.snapshot {
+            let stale = entry.date.timeIntervalSince(s.checked) > 300
+            VStack(alignment:.leading,spacing:family == .accessoryRectangular ? 1 : 7) {
+                HStack {
+                    Circle().fill(stale ? Color.orange : s.online ? .teal : .secondary).frame(width:8,height:8)
+                    Text(stale ? "قدیمی" : s.online ? "متصل" : "قطع").fontWeight(.semibold)
+                    Spacer()
+                    Text((s.power.map { "\($0)%" } ?? "—") + (s.charging ? " ⚡" : ""))
+                }
+                HStack { Bars(slot:1,level:s.one); Spacer(); Bars(slot:2,level:s.two) }
+                HStack {
+                    Label(String(s.missed),systemImage:"phone.down.fill")
+                    Label(String(s.unread),systemImage:"message.fill")
+                    Spacer()
+                    Text(s.checked,style:.time).foregroundStyle(.secondary)
+                }.privacySensitive()
+            }.font(.caption).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+        } else {
+            Text(PhoneSnapshot.shared == nil ? "App Group فعال نیست" : "Phone را باز کنید").font(.caption)
+        }
+    }
+    var body: some View {
+        if #available(iOSApplicationExtension 17.0, *) {
+            card.containerBackground(for:.widget) { Color.teal.opacity(0.09) }
+        } else { card }
+    }
+}
+struct PhoneSummary: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind:"PhoneSummary",provider:SummaryProvider()) { SummaryView(entry:$0) }
+            .configurationDisplayName("Phone · Galaxy S8")
+            .description("باتری، آنتن، تماس‌های از دست رفته و پیام‌های خوانده‌نشده")
+            .supportedFamilies([.systemSmall,.systemMedium,.accessoryRectangular])
+    }
+}
+@main
+struct PhoneWidgets: WidgetBundle {
+    var body: some Widget { PhoneSummary(); PhoneWidget() }
 }

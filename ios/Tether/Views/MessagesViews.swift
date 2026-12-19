@@ -13,6 +13,9 @@ struct MessagesView: View {
     @State private var blocking: String?
     @State private var editMode: EditMode = .inactive
     @State private var selection: Set<Int64> = []
+    @State private var explorer = false
+    @State private var folder: SmsFolder = .all
+    @State private var showQueue = false
     @State private var unreadOnly = false
     @State private var confirmDeleteSelected = false
     /// "Read All" from the row at the top of the list: asks first (it marks the texts read on the Android phone too).
@@ -20,7 +23,9 @@ struct MessagesView: View {
 
     private var selecting: Bool { editMode.isEditing }
     private var visibleConversations: [Conversation] {
-        unreadOnly ? model.conversations.filter { $0.unread > 0 } : model.conversations
+        model.conversations.filter { c in
+            (!unreadOnly || c.unread > 0) && (folder == .all || SmsFolder.classify(c.last.body,sender:c.address) == folder)
+        }
     }
     /// Only conversations that are still on screen are acted on: one deleted or filtered out meanwhile is not.
     private var selected: [Conversation] { visibleConversations.filter { selection.contains($0.thread) } }
@@ -83,6 +88,23 @@ struct MessagesView: View {
         NavigationStack(path: $path) {
             // A tap on a row opens it, two fingers swiped down the rows select them (listSelection).
             List(selection: listSelection) {
+                if search.isEmpty && !selecting {
+                    HStack {
+                        Menu {
+                            Picker("دسته‌بندی", selection:$folder) {
+                                ForEach(SmsFolder.allCases,id: \.self) { f in Text(f.rawValue).tag(f) }
+                            }
+                        } label: { Label(folder.rawValue,systemImage:"line.3.horizontal.decrease.circle") }
+                        Spacer()
+                        Button { explorer = true } label: { Label("تراکنش‌ها و جست‌وجو",systemImage:"magnifyingglass") }.labelStyle(.iconOnly)
+                        if model.status?.tools?.schedule == true {
+                            Button { showQueue = true } label: { Label("صف (\(model.scheduled.items.count))",systemImage:"clock") }
+                        }
+                    }.buttonStyle(.borderless)
+                    if folder != .all {
+                        Text("بر اساس آخرین پیام هر گفتگو · تشخیص تقریبی است. هیچ پیامی خودکار حذف یا مسدود نمی‌شود.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 // Search hits are messages, whose ids must not mix with the selected conversations' ids.
                 if !search.isEmpty && !selecting {
                     let hits = searchHits
@@ -171,6 +193,8 @@ struct MessagesView: View {
             } message: {
                 Text("You will not receive phone calls or messages from people on the block list.")
             }
+            .sheet(isPresented:$explorer) { SmsExplorer { thread in path = [thread] } }
+            .sheet(isPresented:$showQueue) { ScheduledList() }
             .searchable(text: $search, prompt: Text("Search messages"))
             .scrollDismissesKeyboard(.immediately)
             .refreshable { model.requestSync() }
@@ -354,8 +378,11 @@ struct ThreadView: View {
             // With two SIMs the line above a run says which SIM it is on, and a change of SIM starts a new run.
             let sim = model.simName(m.sub)
             let simChanged = sim != nil && prev != nil && prev!.sub != m.sub
-            let header = (prev == nil || m.date - prev!.date > gap || simChanged)
+            var header = (prev == nil || m.date - prev!.date > gap || simChanged)
                 ? transcriptTime(m.date) + (sim.map { " · \($0)" } ?? "") : nil
+            if m.incoming, let warning = PhoneInsight(m.body,sender:m.addr).risk {
+                header = (header ?? "") + " ⚠️ " + warning
+            }
             let tail = next == nil || next!.incoming != m.incoming || next!.date - m.date > gap
             var status: String?
             if m.box == 5 { status = String(localized: "Not Delivered") }
@@ -609,7 +636,17 @@ struct ThreadView: View {
 }
 
 /// "Today 13:20" / "Yesterday 09:05" / "Mon 13:20" / "12 Nov 2026 at 13:20", as Messages writes it.
+private let persianStamp: DateFormatter = {
+    let f = DateFormatter()
+    f.locale = Locale(identifier:"fa_IR")
+    f.calendar = Calendar(identifier:.persian)
+    f.dateFormat = "yyyy/MM/dd HH:mm"
+    return f
+}()
 func transcriptTime(_ ms: Int64) -> String {
+    if UserDefaults.standard.bool(forKey:"phone.jalali") {
+        return persianStamp.string(from:Date(millis:ms))
+    }
     let d = Date(millis: ms)
     let cal = Calendar.current
     let time = d.formatted(date: .omitted, time: .shortened)
@@ -790,6 +827,7 @@ struct Bubble: View {
     }
 
     @ViewBuilder private func menu(_ p: ParsedMessage) -> some View {
+        ReminderMenu(message:message)
         Button { UIPasteboard.general.string = message.body } label: { Label("Copy", systemImage: "doc.on.doc") }
             .onAppear { hideKeyboard() }
         if canReact {
@@ -978,6 +1016,7 @@ struct ComposeView: View {
                     TextField("Message", text: $text, axis: .vertical).lineLimit(3...8).focused($field, equals: .message)
                         .accessibilityIdentifier("compose.body")
                     SimPicker(sub: Binding(get: { sub }, set: { sub = $0; simPicked = true }))
+                    LaterButton(to:to,text:text,sub:sub) { text = ""; done(nil) }
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -1049,6 +1088,17 @@ struct ThreadComposer: View {
         HStack(alignment: .bottom, spacing: 8) {
             SimPicker(sub: $sub)
                 .padding(.bottom, 3)
+            if text.isEmpty, let thread = model.thread(for:address),
+               let last = model.messages(thread:thread).last, last.incoming {
+                let info = PhoneInsight(last.body,sender:address)
+                if !info.replies.isEmpty {
+                    Menu {
+                        ForEach(info.replies,id:\.self) { reply in Button(reply) { text = reply } }
+                    } label: { Image(systemName:"text.bubble") }.accessibilityLabel("پیشنهاد پاسخ").padding(.bottom,6)
+                }
+            }
+            LaterButton(to:address,text:text,sub:sub) { text = "" }
+                .padding(.bottom, 6)
             HStack(alignment: .bottom, spacing: 4) {
                 TextField("Text Message · SMS", text: $text, axis: .vertical)
                     .lineLimit(1...6)
@@ -1074,5 +1124,249 @@ struct ThreadComposer: View {
         .background(.bar)
         .onAppear { text = model.draft(for: address) }
         .onDisappear { model.setDraft(text, for: address) }
+    }
+}
+
+private struct LaterButton: View {
+    @Environment(\.appModel) private var model
+    let to: String
+    let text: String
+    let sub: Int?
+    let saved: () -> Void
+    @State private var date = Date().addingTimeInterval(3600)
+    @State private var presenting = false
+    @State private var request: Int?
+    @State private var failure = ""
+    var body: some View { WithPerceptionTracking {
+        if model.status?.tools?.schedule == true {
+            Button { failure = ""; presenting = true } label: { Image(systemName:"clock.badge.plus") }
+                .accessibilityLabel("زمان‌بندی پیامک")
+                .disabled(!model.linkState.isConnected || to.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                .sheet(isPresented:$presenting) {
+                    NavigationStack {
+                        Form {
+                            Section("پیامک به " + to) {
+                                Text(text)
+                                Text(sub.map { model.scheduledSim($0) } ?? "سیم‌کارت پیش‌فرض سامسونگ")
+                            }
+                            DatePicker("ارسال در",selection:$date,in:Date()...Date().addingTimeInterval(399*86400))
+                            Text("سامسونگ پیام را حتی بدون اتصال آیفون ارسال می‌کند. ممکن است ارسال با تأخیر و هزینهٔ پیامک همراه باشد. ساعت هر دو گوشی را بررسی کنید.").font(.footnote)
+                            if !failure.isEmpty { Text(failure).foregroundStyle(.orange) }
+                            if request != nil { ProgressView() }
+                            Button("ثبت روی سامسونگ") {
+                                guard date.timeIntervalSinceNow > 60, model.linkState.isConnected else {
+                                    failure = "اتصال را بررسی کنید و زمان را بیش از یک دقیقه جلوتر بگذارید."; return
+                                }
+                                var item = SmsSchedule(id:UUID().uuidString,to:to,body:text,at:Int64(date.timeIntervalSince1970*1000),sub:sub)
+                                item.requireFuture = true
+                                let id = model.send(MsgType.smsSchedule,item,expectReply:true)
+                                request = id
+                                Task { @MainActor in
+                                    for _ in 0..<100 {
+                                        try? await Task.sleep(nanoseconds:100_000_000)
+                                        guard request == id else { return }
+                                        if model.scheduled.items.contains(where:{ $0.id == item.id }) {
+                                            request = nil; presenting = false; saved(); return
+                                        }
+                                        if model.scheduleReply == id, let err = model.scheduled.err {
+                                            failure = err; request = nil; return
+                                        }
+                                    }
+                                    request = nil
+                                    failure = "تأیید نرسید. قبل از تلاش دوباره، صف زمان‌بندی را بررسی کنید."
+                                }
+                            }.disabled(request != nil)
+                        }
+                        .navigationTitle("ارسال در آینده")
+                        .toolbar { ToolbarItem(placement:.cancellationAction) { Button("بستن") { presenting = false }.disabled(request != nil) } }
+                    }.interactiveDismissDisabled(request != nil)
+                }
+        }
+    } }
+}
+
+private struct ScheduledList: View {
+    @Environment(\.appModel) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var remove: String?
+    var body: some View { WithPerceptionTracking {
+        NavigationStack {
+            List {
+                if !model.linkState.isConnected { Text("برای مشاهدهٔ صف به سامسونگ وصل شوید.") }
+                else if model.scheduled.items.isEmpty { Text("پیامی در صف نیست") }
+                ForEach(model.scheduled.items,id:\.id) { m in
+                    VStack(alignment:.leading,spacing:6) {
+                        Text(model.displayName(m.to)).bold()
+                        Text(m.body).lineLimit(4)
+                        Text(Date(timeIntervalSince1970:Double(m.at)/1000).formatted()).font(.caption)
+                        if let sub = m.sub { Text(model.scheduledSim(sub)).font(.caption) }
+                        if let err = m.err { Text(err).foregroundStyle(.orange) }
+                        Button("حذف از صف",role:.destructive) { remove = m.id }.buttonStyle(.borderless)
+                    }
+                }
+            }.navigationTitle("پیام‌های زمان‌بندی‌شده")
+            .toolbar { ToolbarItem(placement:.confirmationAction) { Button("بستن") { dismiss() } } }
+            .confirmationDialog("ارسال این پیام لغو شود؟",isPresented:Binding(get:{remove != nil},set:{ if !$0 { remove = nil } }),presenting:remove) { id in
+                Button("لغو ارسال",role:.destructive) { model.send(MsgType.smsUnschedule,SmsUnschedule(id:id),expectReply:true) }
+            }
+        }
+    } }
+}
+
+
+private struct InsightRow: Identifiable {
+    let sms: Sms
+    let info: PhoneInsight
+    let stamp: String
+    var id:Int64 { sms.id }
+}
+private struct SmsExplorer: View {
+    @Environment(\.appModel) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var banking = false
+    @State private var amount = ""
+    @State private var day = ""
+    @State private var sub = -1
+    @State private var rows = [InsightRow]()
+    @State private var loading = true
+    let open: (Int64)->Void
+    private var results:[InsightRow] {
+        let q = PhoneInsight.digits(amount), d = PhoneInsight.digits(day)
+        return rows.filter { r in
+            (!banking || r.info.banking) && (sub < 0 || r.sms.sub == sub) &&
+            (d.isEmpty || PhoneInsight.digits(String(r.stamp.prefix(10))).hasPrefix(d)) &&
+            (q.isEmpty || PhoneInsight.digits(r.info.amount ?? "") == q)
+        }
+    }
+    var body: some View { WithPerceptionTracking {
+        NavigationStack {
+            List {
+                Section {
+                    Toggle("فقط تراکنش‌های بانکی",isOn:$banking)
+                    Picker("سیم‌کارت",selection:$sub) {
+                        Text("همه").tag(-1)
+                        ForEach(model.status?.sims ?? []) { s in Text(model.simLabel(s)).tag(s.sub) }
+                    }
+                    TextField("تاریخ شمسی مانند ۱۴۰۵/۰۱/۰۲",text:$day).keyboardType(.numbersAndPunctuation)
+                    TextField("مبلغ دقیق با واحد پیامک",text:$amount).keyboardType(.numberPad)
+                } footer: { Text("استخراج تقریبی و محلی است. ریال و تومان تبدیل نمی‌شوند. اطلاعات تراکنش را با متن اصلی تطبیق دهید.") }
+                if loading { ProgressView() }
+                else if results.isEmpty { Text("پیامی پیدا نشد") }
+                ForEach(results) { r in
+                    VStack(alignment:.leading,spacing:6) {
+                        Text(model.displayName(r.sms.addr)).bold()
+                        Text(r.stamp + " · " + (model.simName(r.sms.sub) ?? "—")).font(.caption)
+                        if let risk = r.info.risk { Label(risk,systemImage:"exclamationmark.triangle").foregroundStyle(.orange) }
+                        if let a = r.info.amount { Text("مبلغ  \(a)").bold() }
+                        if let b = r.info.balance { Text("مانده  \(b)") }
+                        Text(r.sms.body).lineLimit(4)
+                        ForEach(Array(r.info.details.enumerated()),id:\.offset) { _,item in
+                            Button { UIPasteboard.general.string = item } label: { Label(item,systemImage:"doc.on.doc") }
+                        }
+                        HStack {
+                            Button("گفتگو") { dismiss(); open(r.sms.thread) }
+                            Spacer()
+                            ReminderMenu(message:r.sms)
+                        }
+                    }.buttonStyle(.borderless)
+                }
+            }.navigationTitle("جست‌وجو و تراکنش‌ها")
+            .toolbar { ToolbarItem(placement:.confirmationAction) { Button("بستن") { dismiss() } } }
+            .task(id:model.data.sms.count) {
+                let input = model.data.sms
+                let list = await Task.detached(priority:.userInitiated) {
+                    let formatter = DateFormatter()
+                    formatter.locale = Locale(identifier:"fa_IR")
+                    formatter.calendar = Calendar(identifier:.persian)
+                    formatter.dateFormat = "yyyy/MM/dd HH:mm"
+                    return input.sorted { $0.date > $1.date }.map { m in
+                        InsightRow(sms:m,info:PhoneInsight(m.body,sender:m.addr),stamp:formatter.string(from:Date(timeIntervalSince1970:Double(m.date)/1000)))
+                    }
+                }.value
+                if !Task.isCancelled { rows = list; loading = false }
+            }
+        }
+    } }
+}
+
+import UserNotifications
+private struct ReminderMenu: View {
+    let message: Sms
+    var id:String { "phone.remind.\(message.id)" }
+    var body: some View {
+        Menu {
+            ForEach([15,60,1440],id:\.self) { mins in
+                Button("بعد از \(mins) دقیقه") {
+                    let c = UNMutableNotificationContent()
+                    c.title = "Phone"; c.body = "پیام مهم را بررسی کنید"; c.sound = .default
+                    c.userInfo = ["thread":message.thread]
+                    let req = UNNotificationRequest(identifier:id,content:c,trigger:UNTimeIntervalNotificationTrigger(timeInterval:Double(60*mins),repeats:false))
+                    UNUserNotificationCenter.current().add(req) { error in
+                        if error != nil { Task { @MainActor in AppModel.shared.lastError = "ثبت یادآوری انجام نشد. مجوز اعلان را بررسی کنید." } }
+                    }
+                }
+            }
+            Button("لغو یادآوری",role:.destructive) { UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers:[id]) }
+        } label: { Label("یادآوری",systemImage:"bell") }
+    }
+}
+
+struct SmsRule: Codable {
+    var numbers:[String] = []
+    var text = ""
+    var since:Int64 = 0
+    static func get(_ sub:Int) -> Self {
+        guard let data = UserDefaults.standard.data(forKey:"phone.rule.\(sub)") else { return Self() }
+        return (try? JSONDecoder().decode(Self.self,from:data)) ?? Self()
+    }
+    static func clear() {
+        let d = UserDefaults.standard
+        for key in d.dictionaryRepresentation().keys where key.hasPrefix("phone.rule.") { d.removeObject(forKey:key) }
+        let center = UNUserNotificationCenter.current()
+        center.getPendingNotificationRequests { items in
+            center.removePendingNotificationRequests(withIdentifiers:items.map(\.identifier).filter { $0.hasPrefix("phone.remind.") })
+        }
+    }
+}
+struct SmsRuleEditor: View {
+    let sim: SimInfo
+    @State private var numbers:[String] = []
+    @State private var number = ""
+    @State private var text = ""
+    @State private var enabled = false
+    @State private var confirm = false
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        Form {
+            Section("شماره‌های مجاز") {
+                HStack {
+                    TextField("۰۹۱۲۱۲۳۴۵۶۷",text:$number).keyboardType(.phonePad)
+                    Button("افزودن") {
+                        if let n = PhoneInsight.mobile(number), !numbers.contains(n) { numbers.append(n); number = "" }
+                    }.disabled(PhoneInsight.mobile(number) == nil)
+                }
+                ForEach(numbers,id:\.self) { n in
+                    Button(role:.destructive) { numbers.removeAll { $0 == n } } label: { Label(n,systemImage:"minus.circle") }
+                }
+            }
+            Section {
+                TextField("پاسخ",text:$text,axis:.vertical)
+                Toggle("پاسخ خودکار",isOn:$enabled)
+                Button("ذخیره") {
+                    if enabled { confirm = true } else { save() }
+                }.disabled(enabled && (numbers.isEmpty || text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || text.count > 160))
+            } footer: { Text("فقط برای پیام تازهٔ شماره‌های موبایل ایران در این فهرست، هنگام اتصال آیفون، حداکثر یک پاسخ به هر شماره در ۲۴ ساعت روی این خط. ارسال پیامک ممکن است هزینه داشته باشد.") }
+        }.navigationTitle(sim.name)
+        .onAppear {
+            let rule = SmsRule.get(sim.sub)
+            text = rule.text; numbers = rule.numbers; enabled = rule.since > 0
+        }.confirmationDialog("ارسال خودکار به شماره‌های انتخابی فعال شود؟",isPresented:$confirm) {
+            Button("فعال و ذخیره کن") { save() }
+        }
+    }
+    private func save() {
+        let r = SmsRule(numbers:numbers,text:text,since:enabled ? Int64(Date().timeIntervalSince1970*1000) : 0)
+        UserDefaults.standard.set(try? JSONEncoder().encode(r),forKey:"phone.rule.\(sim.sub)")
+        dismiss()
     }
 }

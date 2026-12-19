@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## Phone s8-v41 — 2026-12-19
+
+- Resume a paired session over direct Bluetooth when a shared IP route is unavailable. Track direct sessions separately from BLE wake receipts.
+- Include the v33 widgets, app lock and scheduling changes and v40 call diagnostics, health and local message tools.
+- See [test scope and limitations](s8/research/S8-v41-Direct.md).
+
 ## 1.3.8 — 2026-12-09
 
 ### iPhone

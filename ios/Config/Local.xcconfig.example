@@ -2,3 +2,8 @@
 TETHER_TEAM_ID = ABCDE12345
 TETHER_BUNDLE_ID = com.yourname.tether
 TETHER_DISPLAY_NAME = Phone
+
+// Enable when the app and widget provisioning profiles grant the shared App Group.
+// TETHER_WIDGET_PROFILE = Config/Widget.entitlements
+// TETHER_CALLING_PROFILE = Config/Widget.entitlements
+// For teams with both default app capabilities, use Config/WithWidget.entitlements for TETHER_CALLING_PROFILE.

@@ -1,6 +1,8 @@
-# Galaxy S8 field tests • 15–17 December 2026
+# Galaxy S8 field tests • 15–19 December 2026
 
 Times use Tehran local time. The notes below capture individual experiments, including failures. Hardware was an Exynos Galaxy S8 SM-G950F with LineageOS 23.2 build 1793040088 and a Semco E32 controller. Results do not establish compatibility with other builds or phones.
+
+[Phone v41 direct Bluetooth measurements and monitoring](S8-v41-Direct.md) · [v28 recovery](S8-v28-Recovery.md)
 
 ## What changed
 

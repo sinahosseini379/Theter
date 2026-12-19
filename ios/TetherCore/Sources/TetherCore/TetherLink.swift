@@ -45,10 +45,91 @@ public final class TetherLink: NSObject {
     public var log: (String) -> Void = { print("[link] \($0)") }
 
     #if os(iOS) || V9_TEST
-    private let networkOnly = true
+    private let networkFirst = true
     #else
-    private let networkOnly = false
+    private let networkFirst = false
     #endif
+
+    // Only the link queue changes ownership of the session. Route discovery may
+    // still deliver wake events, but cannot open a competing GATT client.
+    private var fallback = DirectLinkPolicy()
+    private var routeTimer: DispatchWorkItem?
+    private var networkMode: Bool { networkFirst && !fallback.direct }
+    private func disarmRouteTimer() {
+        routeTimer?.cancel()
+        routeTimer = nil
+    }
+    private func armRouteTimer() {
+        #if os(iOS)
+        guard networkFirst, routeTimer == nil, isPaired, pairing == nil, !state.isConnected else { return }
+        let direct = fallback.direct
+        let interval = fallback.delay(wifiUnavailable:wifiSnapshot?.status == .unsatisfied)
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.fallback.direct == direct else { return }
+            self.routeTimer = nil
+            let action = self.fallback.expired(paired:self.isPaired, pairing:self.pairing != nil,
+                connected:self.state.isConnected, setup:direct ? self.settingUp : self.transport != "none",
+                wifiUnavailable:self.wifiSnapshot?.status == .unsatisfied)
+            switch action {
+            case .wait: self.armRouteTimer()
+            case .stay: break
+            case .bluetooth: self.beginDirect()
+            case .network: self.backToNetwork()
+            }
+        }
+        routeTimer = item
+        queue.asyncAfter(deadline:.now()+interval,execute:item)
+        #endif
+    }
+
+    #if os(iOS)
+    private func beginDirect() {
+        guard networkMode, isPaired, pairing == nil, !state.isConnected else { return }
+        log("S8 v41: no network session, trying direct BLE")
+        retryItem?.cancel(); retryItem = nil
+        if tcp != nil && !hosts.isEmpty { index = (index + 1) % hosts.count }
+        disconnect(reason:"network unavailable")
+        fallback.begin()
+        state = .searching
+        discovery?.setDirect(true)
+        directNext = false
+        failures.removeAll()
+        if central == nil {
+            central = CBCentralManager(delegate:self,queue:queue,
+                options:[CBCentralManagerOptionShowPowerAlertKey:false])
+        } else if central.state == .poweredOn {
+            startIfReady()
+        } else if central.state != .unknown && central.state != .resetting {
+            backToNetwork()
+            return
+        }
+        armRouteTimer()
+    }
+
+    private func endDirect() {
+        disarmRouteTimer()
+        retryItem?.cancel(); retryItem = nil
+        connectWatchdog?.cancel(); connectWatchdog = nil
+        if fallback.direct {
+            if central?.state == .poweredOn { central.stopScan() }
+            disconnect(reason:"end direct attempt")
+            fallback.end()
+            discovery?.setDirect(false)
+        }
+    }
+
+    private func backToNetwork() {
+        guard fallback.direct, !state.isConnected, isPaired else { return }
+        endDirect()
+        state = .searching
+        if let latest = nextRoutes { hosts = latest; nextRoutes = nil; index = 0 }
+        // Keep the address cursor across unsuccessful attempts so saved
+        // networks beyond the first two are also tried.
+        if !hosts.isEmpty { index %= hosts.count }
+        startTCP()
+    }
+    #endif
+
     private var tcp: NWConnection?
     private var hosts: [String] = []
     private var index = 0
@@ -72,6 +153,10 @@ public final class TetherLink: NSObject {
         d.onRoutes = { [weak self] addresses in
             guard let self, !addresses.isEmpty, self.isPaired, self.pairing == nil else { return }
             let routes = RouteDiscovery.ordered(RoutePacket.candidates(addresses, history: self.hosts), path: self.wifiSnapshot)
+            if self.fallback.direct {
+                self.nextRoutes = routes
+                return
+            }
             if self.state.isConnected {
                 self.nextRoutes = routes
                 if !addresses.contains(self.hosts[self.index % self.hosts.count]) { self.wokenByPhone() }
@@ -100,7 +185,18 @@ public final class TetherLink: NSObject {
         wifiPath = monitor
         monitor.pathUpdateHandler = { [weak self, weak monitor] path in
             guard let self, let monitor, monitor === self.wifiPath else { return }
+            let previous = self.wifiSnapshot?.status
             self.wifiSnapshot = path
+            if self.fallback.direct {
+                if previous == .unsatisfied && path.status == .satisfied && !self.state.isConnected && !self.settingUp {
+                    self.backToNetwork()
+                }
+                return
+            }
+            if path.status == .unsatisfied && previous != .unsatisfied && !self.state.isConnected {
+                self.disarmRouteTimer()
+                self.armRouteTimer()
+            }
             self.log("S8: Wi-Fi " + String(describing: path.status))
             if path.status == .satisfied {
                 let ranked = RouteDiscovery.ordered(self.hosts, path: path)
@@ -129,6 +225,8 @@ public final class TetherLink: NSObject {
     #endif
 
     private func startTCP() {
+        guard networkMode else { return }
+        armRouteTimer()
         guard isPaired else { state = .unpaired; return }
         #if os(iOS)
         startDiscovery()
@@ -245,7 +343,7 @@ public final class TetherLink: NSObject {
         self.store = store
         self.queue = queue
         super.init()
-        if networkOnly {
+        if networkMode {
             #if os(iOS)
             restoration = restoreID
             #endif
@@ -267,13 +365,14 @@ public final class TetherLink: NSObject {
     public func pair(with code: PairingCode) {
         queue.async {
             self.log("pairing with \(code.deviceName)")
-            if self.networkOnly {
+            if self.networkFirst {
                 guard !code.lan.isEmpty else {
                     self.delegate?.link(self, didFail: "Enable Shared Wi-Fi or tethering on Android and scan the TCP QR.")
                     return
                 }
                 self.retryItem?.cancel()
                 #if os(iOS)
+                self.endDirect()
                 self.stopDiscovery()
                 #endif
                 if self.store.peerKey != code.peripheralKey { self.store.peripheralID = nil }
@@ -289,7 +388,7 @@ public final class TetherLink: NSObject {
             self.pairingRejectTimer?.cancel(); self.pairingRejectTimer = nil
             self.store.peerKey = code.peripheralKey
             self.store.peerName = code.deviceName
-            if !self.networkOnly { self.store.peripheralID = nil }
+            if !self.networkMode { self.store.peripheralID = nil }
             self.disconnect(reason: "pairing")
             self.startIfReady()
         }
@@ -300,6 +399,7 @@ public final class TetherLink: NSObject {
             if self.state.isConnected { self.sendNow(MsgType.unpair, Empty()) }
             self.queue.asyncAfter(deadline: .now() + 0.3) {
                 #if os(iOS)
+                self.endDirect()
                 self.stopDiscovery()
                 #endif
                 self.store.peerKey = nil
@@ -361,7 +461,8 @@ public final class TetherLink: NSObject {
     }
 
     private func startIfReady() {
-        if networkOnly { startTCP(); return }
+        if networkMode { startTCP(); return }
+        if fallback.direct { armRouteTimer() }
         let busy = settingUp || session != nil || handshake != nil || channel != nil || transport != "none"
         switch LinkStart.step(poweredOn: central.state == .poweredOn, paired: isPaired, held: Self.phase(peripheral), sessionOrSetup: busy) {
         case .notReady, .waitForConnect, .keep: return
@@ -380,7 +481,7 @@ public final class TetherLink: NSObject {
             return
         case .connect: break
         }
-        if let id = store.peripheralID, let p = central.retrievePeripherals(withIdentifiers: [id]).first {
+        if let id = store.peripheralID, !foreign.ignores(id,now:Date()), let p = central.retrievePeripherals(withIdentifiers: [id]).first {
             log("pending connect to known peripheral \(id)")
             connect(p)
         }
@@ -399,6 +500,7 @@ public final class TetherLink: NSObject {
             #if os(iOS)
             if !self.state.isConnected { self.discovery?.refresh(path: self.wifiSnapshot, reset: true) }
             #endif
+            if self.fallback.direct && self.state.isConnected { self.wokenByPhone(); return }
             if let c = self.tcp, self.state.isConnected {
                 let sent = Date()
                 self.sendNow(MsgType.ping, PingBody(ts: Int64(sent.timeIntervalSince1970 * 1000)))
@@ -508,7 +610,7 @@ public final class TetherLink: NSObject {
 
     private func failAndRetry(_ reason: String) {
         delegate?.link(self, didFail: reason)
-        if networkOnly {
+        if networkMode {
             // A working session promotes its host to slot zero. Reuse it once on wake.
             // Failed connection attempts still advance through the fallback addresses.
             let hadSession = session != nil && state.isConnected
@@ -579,6 +681,7 @@ public final class TetherLink: NSObject {
     /// iOS keeps the app suspended (timers do not run then, so a timer-only retry could wait minutes for the
     /// next wake-up). After repeated failures a short timer adds a pause before the next attempt.
     private func reconnectSoon() {
+        if fallback.direct { armRouteTimer() }
         let now = Date()
         let step = ReconnectPolicy.next(failures: failures, now: now)
         failures = step.failures
@@ -779,7 +882,8 @@ public final class TetherLink: NSObject {
         if handshake != nil {
             try CentralHandshake.verifyFinish(session, keys: keys, record: r)
             handshake = nil
-            directNext = true
+            disarmRouteTimer()
+            directNext = !fallback.direct
             if let wake = wakeChar, !wake.isNotifying { peripheral?.setNotifyValue(true, for: wake) }
             if pairing != nil {
                 pairing = nil
@@ -788,7 +892,7 @@ public final class TetherLink: NSObject {
             }
             if let p = peripheral { store.peripheralID = p.identifier }
             central?.stopScan()
-            if networkOnly {
+            if networkMode {
                 hosts = RoutePacket.candidates([hosts[index % hosts.count]], history: hosts)
                 index = 0
                 UserDefaults.standard.set(hosts, forKey: defaultsKey)
@@ -806,7 +910,7 @@ public final class TetherLink: NSObject {
             setupWatchdog?.cancel(); setupWatchdog = nil
             failures.removeAll()
             retryItem?.cancel(); retryItem = nil
-            if transport == "gatt" || transport == "tcp" { sendNow("s8.voice", Empty()) }
+            if transport == "tcp" || (transport == "gatt" && !fallback.direct) { sendNow("s8.voice", Empty()) }
             startKeepalive()
             return
         }
@@ -816,7 +920,7 @@ public final class TetherLink: NSObject {
             let h = try Control.header(payload)
             if h.t == "s8.offer" {
                 if let offer = try? Control.body(VoiceOffer.self, from: payload) {
-                    guard voice == nil, !networkOnly || offer.ip == hosts[index % hosts.count] else { return }
+                    guard !fallback.direct, voice == nil, !networkMode || (!hosts.isEmpty && offer.ip == hosts[index % hosts.count]) else { return }
                     voice = LanVoice(offer, queue: queue, log: log) { [weak self] frame in
                         guard let self else { return }
                         self.delegate?.link(self, didReceiveAudio: frame)
@@ -855,7 +959,7 @@ public final class TetherLink: NSObject {
             queue.asyncAfter(deadline: .now() + WakeCheck.answerSeconds) { [weak self] in
                 guard let self, self.session != nil, self.sessionSince == checkedSession else { return }
                 // A suspended timer can resume before pending socket reads. Probe again.
-                if self.networkOnly && Date().timeIntervalSince(now) > WakeCheck.answerSeconds + 1 {
+                if self.networkMode && Date().timeIntervalSince(now) > WakeCheck.answerSeconds + 1 {
                     self.wokenByPhone()
                     return
                 }
@@ -866,7 +970,8 @@ public final class TetherLink: NSObject {
             }
         case .newSession:
             log("woken by the Android phone without a session: setting one up")
-            if networkOnly { startTCP(); return }
+            if networkMode { startTCP(); return }
+            if fallback.direct { startIfReady(); return }
             if let p = peripheral, p.state == .connected { failAndRetry("woken without a session") } else { reconnectSoon() }
         case .ignore:
             break
@@ -882,7 +987,7 @@ public final class TetherLink: NSObject {
         t.setEventHandler { [weak self] in
             guard let self else { return }
             if let p = self.partialSince, Date().timeIntervalSince(p) > 10 { self.failAndRetry("stream stalled mid-record"); return }
-            if self.networkOnly && Date().timeIntervalSince(self.lastReceivedAt) > 40 {
+            if self.networkMode && Date().timeIntervalSince(self.lastReceivedAt) > 40 {
                 self.wokenByPhone()
             } else { self.sendNow(MsgType.ping, PingBody(ts: Int64(Date().timeIntervalSince1970 * 1000))) }
         }
@@ -893,6 +998,16 @@ public final class TetherLink: NSObject {
 
 extension TetherLink: CBCentralManagerDelegate {
     public func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        guard !networkMode else { return }
+        #if os(iOS)
+        if fallback.direct && central.state != .poweredOn {
+            if central.state != .unknown {
+                state = .searching
+                backToNetwork()
+            }
+            return
+        }
+        #endif
         switch central.state {
         case .poweredOn: startIfReady()
         case .unauthorized: state = .unauthorized
@@ -913,7 +1028,7 @@ extension TetherLink: CBCentralManagerDelegate {
 
     public func centralManager(_ central: CBCentralManager, didDiscover p: CBPeripheral,
                                advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        guard isPaired else { return }
+        guard !networkMode, isPaired, session == nil, !settingUp else { return }
         if foreign.ignores(p.identifier, now: Date()) { return }
         if let cur = peripheral {
             if cur.state == .connected || cur.identifier == p.identifier && cur.state == .connecting { return }
@@ -926,6 +1041,7 @@ extension TetherLink: CBCentralManagerDelegate {
     }
 
     public func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
+        guard !networkMode, p === peripheral else { central.cancelPeripheralConnection(p); return }
         connectWatchdog?.cancel(); connectWatchdog = nil
         connectedThisAttempt = true
         l2capOpenFailed = false; upgradeTries = 0
@@ -939,6 +1055,7 @@ extension TetherLink: CBCentralManagerDelegate {
     }
 
     public func centralManager(_ central: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
+        guard !networkMode, p === peripheral else { return }
         failAndRetry("connect failed: \(Self.describe(error))")
     }
 
@@ -950,6 +1067,7 @@ extension TetherLink: CBCentralManagerDelegate {
     }
 
     public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
+        guard !networkMode else { return }
         // The disconnect we caused ourselves (failAndRetry already reconnected): not a second failure.
         if cancelledByUs == p.identifier { cancelledByUs = nil; log("disconnected (by us)"); return }
         // A connect that never connected and ends without an error was cancelled by us (opening the app, the connect
@@ -958,8 +1076,12 @@ extension TetherLink: CBCentralManagerDelegate {
         if error == nil && !connectedThisAttempt { log("pending connect cancelled"); return }
         guard p == peripheral || peripheral == nil else { return }
         log("disconnected: \(Self.describe(error))")
+        let wasDirect = fallback.direct && state.isConnected
         disconnect(reason: "peripheral disconnected")
         state = isPaired ? .searching : .unpaired
+        #if os(iOS)
+        if wasDirect && wifiSnapshot?.status == .satisfied && !callsUp { backToNetwork(); return }
+        #endif
         reconnectSoon()
     }
 }
@@ -967,6 +1089,7 @@ extension TetherLink: CBCentralManagerDelegate {
 extension TetherLink: CBPeripheralDelegate {
     /// The Android phone changed its GATT database (Tether's service restarted): if we were still setting up, look again.
     public func peripheral(_ p: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+        guard !networkMode, p === peripheral else { return }
         guard invalidatedServices.contains(where: { $0.uuid == TetherUUID.service }) else { return }
         log("Android phone services changed")
         switch ServicesChanged.action(settingUp: settingUp && channel == nil, hasSession: session != nil, transport: transport) {
@@ -1002,6 +1125,7 @@ extension TetherLink: CBPeripheralDelegate {
     }
 
     public func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
+        guard !networkMode, p === peripheral else { return }
         guard let s = p.services?.first(where: { $0.uuid == TetherUUID.service }) else {
             if refreshingCharacteristics { refreshingCharacteristics = false; return }   // the session check decides
             failAndRetry("service not found"); return
@@ -1011,6 +1135,7 @@ extension TetherLink: CBPeripheralDelegate {
     }
 
     public func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService, error: Error?) {
+        guard !networkMode, p === peripheral else { return }
         if refreshingCharacteristics {
             // An L2CAP session kept across a services change: new handles for the wake notification, no new setup.
             refreshingCharacteristics = false
@@ -1054,6 +1179,7 @@ extension TetherLink: CBPeripheralDelegate {
                 return
             }
             let psm = CBL2CAPPSM(UInt16(v[v.startIndex]) | UInt16(v[v.startIndex + 1]) << 8)
+            guard psm != 0 else { startGattFallback("PSM unavailable"); return }
             log("opening L2CAP psm \(psm)")
             p.openL2CAPChannel(psm)
             let fallback = DispatchWorkItem { [weak self] in self?.startGattFallback("L2CAP timeout") }
@@ -1067,7 +1193,7 @@ extension TetherLink: CBPeripheralDelegate {
     }
 
     public func peripheral(_ p: CBPeripheral, didOpen ch: CBL2CAPChannel?, error: Error?) {
-        l2capTimer?.cancel(); l2capTimer = nil
+        if p === peripheral { l2capTimer?.cancel(); l2capTimer = nil }
         if p !== peripheral || directAttempt || !settingUp || channel != nil || transport != "none" {
             // Late or duplicate channel (e.g. GATT fallback already running): never restart a live session.
             let i: InputStream? = ch?.inputStream, o: OutputStream? = ch?.outputStream
@@ -1131,6 +1257,7 @@ extension TetherLink: CBPeripheralDelegate {
 
 extension TetherLink: StreamDelegate {
     public func stream(_ s: Stream, handle event: Stream.Event) {
+        guard let current = channel, s === (current.inputStream as Stream?) || s === (current.outputStream as Stream?) else { return }
         switch event {
         case .hasBytesAvailable:
             guard let input = s as? InputStream else { return }

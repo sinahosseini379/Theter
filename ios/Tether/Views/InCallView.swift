@@ -7,12 +7,16 @@ import SwiftUI
 /// call state (lock screen, Dynamic Island, AirPods buttons) stays in sync.
 struct InCallView: View {
     @Environment(\.appModel) private var model
+    @AppStorage("phone.metrics") private var showQuality = true
+    @State private var quality: String?
     #if DEBUG
     @State private var keypad = ProcessInfo.processInfo.arguments.contains("-TetherDemoKeypad")
     #else
     @State private var keypad = false
     #endif
     @State private var typed = ""
+    @State private var answeringText = false
+    @State private var reply = ""
 
     var body: some View { WithPerceptionTracking { bodyContent } }
 
@@ -23,6 +27,16 @@ struct InCallView: View {
                 VStack(spacing: 0) {
                     header(call)
                         .padding(.top, 60)
+                    if showQuality && call.state == "active" {
+                        Text(quality ?? "…").font(.caption.monospacedDigit()).foregroundStyle(.white)
+                            .padding(7).background(.black.opacity(0.28), in: Capsule())
+                            .task {
+                                while !Task.isCancelled {
+                                    quality = await model.audio.liveQuality()
+                                    try? await Task.sleep(nanoseconds:1_000_000_000)
+                                }
+                            }
+                    }
                     Spacer()
                     if keypad {
                         KeypadPad(typed: $typed) { d in model.calls.dtmf(call.uuid, d) }
@@ -161,6 +175,26 @@ struct InCallView: View {
                 CallButton(color: .red, icon: "phone.down.fill") { model.calls.end(call.uuid) }
                     .accessibilityIdentifier("incall.decline")
                 Text("Decline").font(.footnote)
+            }
+            Spacer()
+            if model.liveStatus?.phoneTools == true && !call.number.isEmpty && call.sub != nil {
+                Button {
+                    reply = UserDefaults.standard.string(forKey:"phone.decline") ?? "الان امکان پاسخ ندارم، بعداً تماس می‌گیرم."
+                    answeringText = true
+                } label: { Label("پیامک",systemImage:"message.fill").foregroundStyle(.white) }
+                .alert("رد تماس و ارسال پیامک به \(call.number)",isPresented:$answeringText) {
+                    TextField("متن پیامک",text:$reply)
+                    Button("لغو",role:.cancel) {}
+                    Button("رد و ارسال") {
+                        guard model.callScreen?.uuid == call.uuid, model.callScreen?.state == "ringing",
+                              !reply.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                              model.linkState.isConnected, let sub = call.sub,
+                              model.sims.contains(where:{$0.sub == sub}) else { return }
+                        UserDefaults.standard.set(reply,forKey:"phone.decline")
+                        model.calls.end(call.uuid)
+                        model.sendSms(to:call.number,body:reply,sub:sub,strict:true)
+                    }
+                }
             }
             Spacer()
             VStack(spacing: 10) {

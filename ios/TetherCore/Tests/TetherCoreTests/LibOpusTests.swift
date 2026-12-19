@@ -144,3 +144,64 @@ final class LibOpusTests: XCTestCase {
     }
     #endif
 }
+
+final class Phone33Tests: XCTestCase {
+    func testSignalFolders() {
+        XCTAssertEqual(SmsFolder.classify("واریز به حساب"),.bank)
+        XCTAssertEqual(SmsFolder.classify("برنده جایزه https://example.com"),.suspect)
+        XCTAssertEqual(SmsFolder.classify("فروش ویژه"),.offers)
+        XCTAssertEqual(SmsFolder.classify("کد ورود به دیجی‌کالا: 61842"),.codes)
+        XCTAssertEqual(SmsFolder.classify("سلام خوبی؟"),.people)
+    }
+    func testUplink() {
+        var dsp = SpeechShaper()
+        var quiet = Array(repeating:Int16(0),count:320)
+        dsp.process(&quiet,rate:16000)
+        XCTAssertTrue(quiet.allSatisfy { $0 == 0 })
+        for level in [30,1000,32767] {
+            var pcm = [Int16]()
+            for _ in 0..<50 {
+                pcm = (0..<320).map { Int16(Double(level)*sin(Double($0)*Double.pi/20)) }
+                dsp.process(&pcm,rate:16000)
+            }
+            let peak = pcm.map { abs(Int($0)) }.max()!
+            if level == 30 { XCTAssertLessThan(peak,20) }
+            if level == 1000 { XCTAssertGreaterThan(peak,1150) }
+            XCTAssertLessThanOrEqual(peak,32000)
+        }
+    }
+    func testScheduleAndHealthWire() throws {
+        var item = SmsSchedule(id:"unit",to:"123",body:"test",at:123456)
+        item.requireFuture = true
+        XCTAssertEqual(try JSONDecoder().decode(SmsSchedule.self,from:JSONEncoder().encode(item)),item)
+        let h = #"{"days":["2026-12-19"],"ble":{"up":true,"drops":[1],"mean":2457},"tcp":{"up":false,"drops":[0]}}"#
+        XCTAssertEqual(try JSONDecoder().decode(DeviceHealth.self,from:Data(h.utf8)).ble.mean,2457)
+    }
+}
+
+final class PhoneV40InsightTests: XCTestCase {
+    func testPersian() {
+        let i = PhoneInsight("بانک واریز: ۱۲٬۰۰۰ ریال مانده: ۳۰,۰۰۰ ریال")
+        XCTAssertEqual(i.amount,"12٬000 ریال"); XCTAssertEqual(i.balance,"30,000 ریال")
+        XCTAssertTrue(i.banking)
+        XCTAssertEqual(PhoneInsight("۰۹۱۲۱۲۳۴۵۶۷ در ۱۴۰۵/۰۱/۱۲ آدرس: خیابان بهار").details.count,3)
+        XCTAssertNotNil(PhoneInsight("پرداخت فوری https://example.invalid").risk)
+        XCTAssertTrue(PhoneInsight("ورود https://example.invalid").replies.isEmpty)
+    }
+    func testWhitelist() {
+        let m = Sms(id:1,thread:2,addr:"+989121234567",body:"سلام",date:100000,box:1,read:false,sub:2)
+        let n = "09121234567"
+        XCTAssertEqual(ReplyGate.target(m,allowed:[n],now:100010,last:nil,since:99999),n)
+        XCTAssertNil(ReplyGate.target(m,allowed:[],now:100010,last:nil,since:0))
+        XCTAssertNil(ReplyGate.target(m,allowed:[n],now:100010,last:100000,since:0))
+        XCTAssertNil(ReplyGate.target(m,allowed:[n],now:200010,last:nil,since:0))
+        XCTAssertNil(PhoneInsight.mobile("abc09121234567"))
+    }
+    func testWatch() {
+        var w = AudioWatch()
+        for i in 1...8 { XCTAssertFalse(w.check(at:UInt64(i),capture:false,receive:false,active:true)) }
+        for i in 1...4 { XCTAssertEqual(w.check(at:UInt64(i),capture:false,receive:true,active:true),i == 4) }
+        XCTAssertFalse(w.check(at:10,capture:false,receive:true,active:true))
+        XCTAssertEqual(w.attempts,1)
+    }
+}

@@ -125,6 +125,14 @@ final class AppModel {
     /// Conversations read while the link was down: thread → newest id read, sent on reconnect.
     @PerceptionIgnored private var pendingRead: [Int64: Int64] = [:]
     /// Mobile data / hotspot / Bluetooth tethering on the Android phone; nil until first asked.
+    var scheduled: SmsScheduled = SmsScheduled(items: [])
+    var scheduleReply: Int?
+    func scheduledSim(_ id: Int) -> String {
+        if let sim = status?.sims.first(where: { $0.sub == id }) { return simLabel(sim) }
+        return "SIM #"+String(id)
+    }
+    var maintenanceLine: String?
+    @PerceptionIgnored private var lastHealthProbe = Date.distantPast
     var net: NetState?
     /// The switch that was just flipped and has not been confirmed yet ("data", "hotspot", "bt").
     var netPending: String?
@@ -472,7 +480,7 @@ final class AppModel {
     /// Unit tests only: sees each message `send` hands to the link (type, body, expects a reply, request id).
     @PerceptionIgnored var sentForTests: ((String, any Encodable, Bool, Int) -> Void)?
 
-    private func persist() { if !AppModel.demoMode && !AppModel.runningTests { store.save(data) } }
+    private func persist() { if !AppModel.demoMode && !AppModel.runningTests { store.save(data); PhoneSnapshot.update(self) } }
     /// Saved at once (the outbox of a text sent from a notification must survive the app being suspended).
     func persistNow() { if !AppModel.demoMode && !AppModel.runningTests { store.saveNow(data) } }
 
@@ -499,13 +507,17 @@ final class AppModel {
         guard !code.lan.isEmpty else { lastError = "Enable Shared Wi-Fi or tethering on the S8, then scan the TCP QR."; return }
         lastError = nil
         if identity.peerKey == code.peripheralKey { link.pair(with: code); return }
+        SmsRule.clear()
         data = Snapshot()
         store.wipe()
+        PhoneSnapshot.shared?.removeObject(forKey:"summary")
         rebuildIndex()
         link.pair(with: code)
     }
 
     func unpair() {
+        SmsRule.clear()
+        scheduled = SmsScheduled(items: []); scheduleReply = nil; net = nil
         link.unpair()
         data = Snapshot()
         store.wipe()
@@ -544,7 +556,22 @@ final class AppModel {
         set { data.outbox = newValue.isEmpty ? nil : newValue }
     }
 
-    func sendSms(to: String, body: String, sub: Int?) {
+    private func answerIfAllowed(_ m:Sms) {
+        guard !Self.runningTests, !Self.demoMode, linkState.isConnected, let sub = m.sub, sub >= 0,
+              liveStatus?.phoneTools == true, liveStatus?.sims.contains(where:{ $0.sub == sub }) == true, !isBlocked(m.addr),
+              let number = PhoneInsight.mobile(m.addr), !data.sms.contains(where:{ $0.id == m.id }) else { return }
+        let rule = SmsRule.get(sub)
+        guard rule.since > 0, !rule.text.isEmpty, rule.text.count <= 160 else { return }
+        let now = Int64(Date().timeIntervalSince1970*1000)
+        let key = "phone.rule.last.\(sub).\(number)"
+        let last = (UserDefaults.standard.object(forKey:key) as? NSNumber)?.int64Value
+        guard ReplyGate.target(m,allowed:rule.numbers,now:now,last:last,since:rule.since) != nil else { return }
+        UserDefaults.standard.set(now,forKey:key)
+        sendSms(to:number,body:rule.text,sub:sub,strict:true)
+    }
+
+    func sendSms(to: String, body: String, sub: Int?, strict:Bool = false) {
+        if strict && (!linkState.isConnected || liveStatus?.phoneTools != true || sub == nil) { return }
         let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         guard text.utf8.count <= 12_000 else { lastError = String(localized: "Message too long"); return }
@@ -554,9 +581,11 @@ final class AppModel {
         let thread = thread(for: to) ?? -Int64(abs(PhoneNumber.matchKey(to).hashValue % 1_000_000))
         let placeholder = Sms(id: localId, thread: thread, addr: to, body: text, date: now, box: 4, read: true, sub: sub)
         data.sms.append(placeholder)
-        setDraft("", for: to)
+        if !strict { setDraft("", for: to) }
         if linkState.isConnected {
-            let id = send(MsgType.smsSend, SmsSend(to: to, body: text, sub: sub), expectReply: true)
+            var packet = SmsSend(to: to, body: text, sub: sub)
+            if strict { packet.strictSub = true }
+            let id = send(MsgType.smsSend, packet, expectReply: true)
             pendingSms[id] = placeholder
         } else {
             outbox.append(OutboxItem(to: to, body: text, sub: sub, placeholder: localId))
@@ -819,6 +848,10 @@ final class AppModel {
         if AppModel.demoLinked { return }   // the demo's link stays up whatever the simulator's Bluetooth says
         let wasConnected = linkState.isConnected
         linkState = s
+        if !Self.runningTests {
+            if s.isConnected || s == .unpaired { Notifications.shared.cancelConnectionAlert() }
+            else if wasConnected { Notifications.shared.connectionLost() }
+        }
         defer { refreshPhoneDisplay() }
         if !Self.runningTests && (s == .unpaired || (s.isConnected && !wasConnected)) {
             PhoneRefresh.schedule(self)
@@ -836,6 +869,7 @@ final class AppModel {
             Microphone.askIfNeeded(paired: isPaired, foreground: appActive)
         }
         if !s.isConnected && wasConnected {
+            scheduled = SmsScheduled(items: []); scheduleReply = nil; net = nil
             hasLiveStatus = false
             extensionPort.isUp = false
             stopContactImport()
@@ -865,6 +899,14 @@ final class AppModel {
                 // Kept in memory; saved with the next real change (a full snapshot write per status was wasted).
                 data.lastStatus = try Control.body(StatusBody.self, from: payload)
                 hasLiveStatus = true
+                if let s = data.lastStatus, !Self.runningTests, UserDefaults.standard.bool(forKey:"phone.healthAlerts") {
+                    Notifications.shared.health("battery",!s.charging && s.battery <= 20,"شارژ سامسونگ کم است")
+                    Notifications.shared.health("hot",(s.temperature ?? 0) >= 450 || (s.thermal ?? 0) >= 3,"دمای سامسونگ بالاست")
+                    if s.phoneTools == true && Date().timeIntervalSince(lastHealthProbe) > 1800 && callScreen == nil {
+                        lastHealthProbe = Date()
+                        refreshNet()
+                    }
+                }
                 lastPhoneReport = Date()
                 refreshPhoneDisplay()
                 extensions.peerCaps(data.lastStatus?.caps)   // absent (older Android builds): no extensions
@@ -935,7 +977,11 @@ final class AppModel {
                 if (data.sms.count, data.recents.count) != before { persist() }
             case MsgType.smsNew:
                 let b = try Control.body(SmsNew.self, from: payload)
+                answerIfAllowed(b.item)
                 merge(sms: [b.item], notify: b.item.incoming, remember: true)
+            case MsgType.smsScheduled:
+                scheduled = try Control.body(SmsScheduled.self, from: payload)
+                scheduleReply = h.re
             case MsgType.smsResult:
                 let r = try Control.body(SmsResult.self, from: payload)
                 if let re = h.re, let p = pendingSms[re] {
@@ -1011,10 +1057,24 @@ final class AppModel {
                 LinkJournal.shared.add("Android phone call audio: " + (try Control.body(AudioStats.self, from: payload)).summary)
             case MsgType.netState:
                 let st = try Control.body(NetState.self, from: payload)
+                if let line = st.maintenance {
+                    maintenanceLine = line
+                    netPending = nil
+                    refreshNet()
+                    break
+                }
+                if !Self.runningTests, UserDefaults.standard.bool(forKey:"phone.healthAlerts") {
+                    if let rev = st.firmware {
+                        Notifications.shared.health("aqdg",Int(rev.dropFirst(2),radix:16) != 210,"نسخهٔ بلوتوث مورد انتظار AQDG دیده نشد")
+                    }
+                    if let up = st.receiverRunning {
+                        Notifications.shared.health("receiver",!up,"سرویس گوشی بالایی سامسونگ دیده نشد")
+                    }
+                }
                 // An error reply carries no switch values: keep the last known ones.
                 if st.data == nil, var old = net {
                     // Sharing state comes from Tether itself even when the helper did not answer.
-                    old.err = st.err
+                    old.err = st.err; old.usage = st.usage; old.receiverRunning = nil; old.firmware = nil
                     if let s = st.share { old.share = s; old.proxy = st.proxy }
                     net = old
                 } else { net = st }

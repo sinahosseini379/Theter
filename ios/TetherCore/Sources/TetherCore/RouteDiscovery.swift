@@ -55,13 +55,29 @@ final class RouteDiscovery: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     private var recent = [Data]()
     private var receivedReverse = false
     private var forwardAllowed = false
+    private var direct = false
+    func setDirect(_ enabled:Bool) {
+        direct = enabled
+        if enabled {
+            setupGeneration += 1
+            awaitingAdvertisement = false
+            if central.state == .poweredOn {
+                central.stopScan()
+                if let peer { central.cancelPeripheralConnection(peer) }
+            }
+            peer = nil
+            verified = false
+        } else if active {
+            if forwardAllowed { scan() } else { armRecoveryScan() }
+        }
+    }
     private var reversePeer: UUID?
     private var awaitingAdvertisement = false
 
     // A locked phone may be invisible to Android after its adapter restarts.
     // Listen for the Android service without competing for a second GATT connection.
     private func armRecoveryScan() {
-        guard active, !forwardAllowed, central.state == .poweredOn,
+        guard active, !direct, !forwardAllowed, central.state == .poweredOn,
               !awaitingAdvertisement, peer == nil else { return }
         awaitingAdvertisement = true
         central.scanForPeripherals(withServices: [TetherUUID.service])
@@ -346,7 +362,7 @@ final class RouteDiscovery: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     }
 
     private func scan() {
-        guard active, forwardAllowed, central.state == .poweredOn, peer == nil else { return }
+        guard active, !direct, forwardAllowed, central.state == .poweredOn, peer == nil else { return }
         // Restart after a rejected peer's cooldown so iOS can deliver it again.
         onStatus?("جست‌وجوی سامسونگ")
         if central.isScanning { central.stopScan() }
@@ -370,7 +386,7 @@ final class RouteDiscovery: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             onWake?()
             return
         }
-        guard active, forwardAllowed, peer == nil, (ignored[p.identifier] ?? .distantPast) < Date() else { return }
+        guard active, !direct, forwardAllowed, peer == nil, (ignored[p.identifier] ?? .distantPast) < Date() else { return }
         log("BLE: advertisement found")
         central.stopScan()
         attach(p)

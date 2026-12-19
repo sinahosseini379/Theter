@@ -159,3 +159,35 @@ final class LinkStartTests: XCTestCase {
         XCTAssertEqual(ServicesChanged.action(settingUp: false, hasSession: false, transport: "none"), .ignore)
     }
 }
+
+final class RouteFallback41Tests: XCTestCase {
+    func testNetworkDeadline() {
+        let p = DirectLinkPolicy()
+        XCTAssertEqual(p.delay(wifiUnavailable:true),1)
+        XCTAssertEqual(p.delay(wifiUnavailable:false),6)
+        for unavailable in [true,false] {
+            XCTAssertEqual(p.expired(paired:true,pairing:false,connected:false,setup:false,wifiUnavailable:unavailable),.bluetooth)
+        }
+    }
+    func testPairedOnlyAndNoPreemption() {
+        var p = DirectLinkPolicy()
+        for direct in [false,true] {
+            if direct { p.begin() }
+            for wifi in [false,true] {
+                XCTAssertEqual(p.expired(paired:false,pairing:false,connected:false,setup:false,wifiUnavailable:wifi),.stay)
+                XCTAssertEqual(p.expired(paired:true,pairing:true,connected:false,setup:false,wifiUnavailable:wifi),.stay)
+                XCTAssertEqual(p.expired(paired:true,pairing:false,connected:true,setup:false,wifiUnavailable:wifi),.stay)
+                XCTAssertEqual(p.expired(paired:true,pairing:false,connected:false,setup:true,wifiUnavailable:wifi),.wait)
+            }
+        }
+    }
+    func testRecheckWiFiOnlyWhenAvailable() {
+        var p = DirectLinkPolicy()
+        p.begin()
+        XCTAssertEqual(p.delay(wifiUnavailable:true),18)
+        XCTAssertEqual(p.expired(paired:true,pairing:false,connected:false,setup:false,wifiUnavailable:true),.wait)
+        XCTAssertEqual(p.expired(paired:true,pairing:false,connected:false,setup:false,wifiUnavailable:false),.network)
+        p.end()
+        XCTAssertFalse(p.direct)
+    }
+}

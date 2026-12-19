@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WakeRecoveryTest {
+    @Test fun healthMeasuresOnlyCompleteOutages() {
+        val t = HealthTimer()
+        assertNull(t.update(false, 1))
+        assertNull(t.update(true, 4))
+        assertNull(t.update(true, 10))
+        assertEquals(4L,t.since)
+        assertEquals(-1L,t.update(false,40))
+        assertNull(t.update(false,80))
+        assertEquals(60L,t.update(true,100))
+    }
+
     @Test fun turningOffThenOffKeepsLastVerifiedPeerAndRestartsBudget() {
         val r = WakeRecovery<String>()
         r.verified("phone")

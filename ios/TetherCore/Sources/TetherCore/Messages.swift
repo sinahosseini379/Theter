@@ -161,6 +161,7 @@ public struct SimInfo: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var name: String
     public var carrier: String
     public var number: String?
+    public var dbm: Int?
     public var signal: Int
     /// Network the SIM is on as phones label it: "5G", "LTE+", "LTE", "H+", "H", "3G", "E", "2G" (nil: unknown).
     public var net: String?
@@ -235,8 +236,34 @@ public struct HelperInfo: Codable, Equatable, Sendable {
     public var stopsOnUsbUnplug: Bool { state == "running" && stopsOnUnplug == true }
 }
 
+public struct DeviceHealth: Codable, Equatable, Sendable {
+    public struct Link: Codable, Equatable, Sendable {
+        public var up: Bool
+        public var seconds: Int?
+        public var drops: [Int]
+        public var mean: Int?
+        public var last: Int?
+        public var lastLoss: Int64?
+    }
+    public var days: [String]
+    public var ble: Link
+    public var direct: Link?
+    public var tcp: Link
+}
+
 public struct StatusBody: Codable, Equatable, Sendable {
     public var device: String
+    public var health: DeviceHealth?
+    public var temperature: Int?
+    public var batteryHealth: Int?
+    public var powerSaver: Bool?
+    public var phoneTools: Bool?
+    public var ramTotal: Int64?
+    public var ramFree: Int64?
+    public var diskTotal: Int64?
+    public var diskFree: Int64?
+    public var minutesLeft: Int?
+    public var thermal: Int?
     public var battery: Int
     public var charging: Bool
     public var sims: [SimInfo]
@@ -339,6 +366,7 @@ public struct SmsUnread: Codable, Equatable, Sendable {
     }
 }
 public struct SmsSend: Codable, Equatable, Sendable {
+    public var strictSub: Bool?
     public var to: String; public var body: String; public var sub: Int?
     public init(to: String, body: String, sub: Int?) { self.to = to; self.body = body; self.sub = sub }
 }
@@ -406,6 +434,10 @@ public struct AudioStats: Codable, Equatable, Sendable {
 
 /// Network switches on the Android phone (Link tab). `err` is set when the phone could not do it.
 public struct NetState: Codable, Equatable, Sendable {
+    public var firmware: String?
+    public var usage: [String:Int64]?
+    public var maintenance: String?
+    public var receiverRunning: Bool?
     public var data: Bool?; public var hotspot: Bool?; public var bt: Bool?; public var err: String?
     /// Subscription id of the SIM that carries mobile data.
     public var dataSub: Int?
@@ -490,6 +522,7 @@ public struct UssdReply: Codable, Equatable, Sendable {
 /// A text the Android phone sends at `at` (ms since 1970), with or without a client connected; the same `id` (the
 /// client's, 1–64 characters) replaces it. Answered with `sms.scheduled`. Only to phones with `status.tools.schedule`.
 public struct SmsSchedule: Codable, Equatable, Sendable {
+    public var requireFuture: Bool?
     public var id: String; public var to: String; public var body: String; public var at: Int64; public var sub: Int?
     public init(id: String, to: String, body: String, at: Int64, sub: Int? = nil) {
         self.id = id; self.to = to; self.body = body; self.at = at; self.sub = sub

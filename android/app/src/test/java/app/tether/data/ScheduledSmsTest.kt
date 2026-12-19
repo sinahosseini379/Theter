@@ -37,6 +37,7 @@ class ScheduledSmsTest {
     @Test fun refusesBadBodies() {
         fun b(id: String = "x", to: String = "+1", body: String = "hi", at: Long = now + 1000) =
             JSONObject().put("id", id).put("to", to).put("body", body).put("at", at)
+        assertEquals("scheduled time has passed",Scheduled.invalid(b(at=now).put("requireFuture",true),now))
         assertNull(Scheduled.invalid(b(), now))
         assertNull("a past time is sent at once", Scheduled.invalid(b(at = now - 1000), now))
         assertEquals("bad id", Scheduled.invalid(b(id = ""), now))
@@ -50,5 +51,16 @@ class ScheduledSmsTest {
         val x = Scheduled("id1", "+1", "body", now, 2, "error 1")
         assertEquals(x, Scheduled.of(x.json()))
         assertEquals(Scheduled("id2", "+1", "b", now, null), Scheduled.of(JSONObject().put("id", "id2").put("to", "+1").put("body", "b").put("at", now)))
+    }
+}
+
+class DrainWindowTest {
+    @org.junit.Test fun insufficientHistoryAndRecharge() {
+        val d = DrainWindow()
+        org.junit.Assert.assertNull(d.sample(92,false,0))
+        org.junit.Assert.assertNull(d.sample(91,false,600000))
+        org.junit.Assert.assertEquals(450L,d.sample(90,false,600000))
+        org.junit.Assert.assertNull(d.sample(90,true,700000))
+        org.junit.Assert.assertNull(d.sample(89,false,800000))
     }
 }

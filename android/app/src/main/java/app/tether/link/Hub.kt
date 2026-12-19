@@ -268,6 +268,8 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         clientCodecs.known(peerHex(c))?.let { c.codecs = it }
         val olds = conns.filter { it !== c && it.peerKey.contentEquals(c.peerKey) }
         conns.add(c)
+        if (c.transport.label == "tcp" && c.kind == "iphone") Health.set(app,"tcp",true)
+        if (c.kind == "iphone" && c.transport.label in setOf("gatt","l2cap")) Health.set(app,"direct",true)
         olds.forEach { old ->
             c.lastAction = maxOf(c.lastAction, old.lastAction)
             audio.handOver(old, c)
@@ -287,6 +289,11 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         extLinks.remove(c)?.let(extensions::linkDown)
         lastClientSeen = SystemClock.elapsedRealtime()
         if (conns.remove(c)) {
+            if (c.transport.label == "tcp" && c.kind == "iphone" && conns.none { it.kind == "iphone" && it.transport.label == "tcp" })
+                Health.set(app,"tcp",false)
+            if (c.kind == "iphone" && c.transport.label in setOf("gatt","l2cap") &&
+                conns.none { it.kind == "iphone" && it.transport.label in setOf("gatt","l2cap") })
+                Health.set(app,"direct",false)
             if (conns.none { it.isUp }) LinkService.running?.peripheral?.setLinked(false)
             if (conns.none { it.transport.address == c.transport.address }) {
                 // An LE session ended and no new one came within 3 s (the app died, or will not restart on this
@@ -397,6 +404,37 @@ class Hub(private val app: TetherApp) : ConnectionListener {
             // and "Share VPN" (Tether's own proxy). The state also says whether a VPN is up on the Android phone.
             T.NET_GET, T.NET_SET -> slowBg {
                 // A test client only reads: it never flips the Android phone's radios, airplane mode or sharing.
+                val action = m.b.optString("what")
+                if (m.t == T.NET_SET && action in setOf("restartHelper", "restartLink")) {
+                    fun reply(result:String) {
+                        c.send(Message(T.NET_STATE, JSONObject().put("maintenance",result), re=m.id))
+                    }
+                    if (!m.b.optBoolean("on") || dry(c) || c.kind != "iphone" || !c.isUp ||
+                        CallRegistry.list().any { it.state != "ended" } || audio.running) {
+                        reply("عملیات در زمان تماس یا روی این اتصال مجاز نیست")
+                        return@slowBg
+                    }
+                    if (action == "restartHelper") {
+                        if (helper.connected) {
+                            helper.quit()
+                            for (i in 1..30) { if (!helper.connected) break; Thread.sleep(100) }
+                            if (helper.connected) { reply("دستیار متوقف نشد"); return@slowBg }
+                        }
+                        reply(helper.ensureRunning() ?: "دستیار صدا آماده است")
+                        pushStatus()
+                    } else {
+                        val service = LinkService.running
+                        if (service == null) { reply("سرویس در دسترس نیست"); return@slowBg }
+                        reply("در حال راه‌اندازی دوبارهٔ ارتباط")
+                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                            if (c.isUp && !audio.running && CallRegistry.list().none { it.state != "ended" }) {
+                                service.restartTransports()
+                                conns.toList().forEach { it.close("requested link restart") }
+                            }
+                        },500)
+                    }
+                    return@slowBg
+                }
                 val what = TestGuards.netSwitch(m.t, c.transport.dry, m.b.optString("what"))
                 val on = m.b.optBoolean("on")
                 if (what == "share") {
@@ -419,6 +457,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
                 share.refresh()
                 if (what != null) Log.i(TAG, "net.set $what=$on -> $state")
                 val body = (state ?: JSONObject().put("err", err ?: "helper did not answer")).put("share", share.sharing).put("proxy", share.json())
+                if (m.t == T.NET_GET) body.put("usage",app.sims.usage())
                 c.send(Message(T.NET_STATE, body, re = m.id))
                 // Sharing changes show on the other client's switch at once.
                 if (what == "share" || what == "airplane") targets().filter { it !== c }.forEach { it.send(Message(T.NET_STATE, body)) }
@@ -587,7 +626,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
         val request = SmsRequest(c, req)
         smsRequests[localId] = request
         val dryRun = dry(c)
-        val err = app.sms.send(m.b.optString("to"), m.b.optString("body"), sub, localId, dryRun)
+        val err = app.sms.send(m.b.optString("to"), m.b.optString("body"), sub, localId, dryRun, strictSub = m.b.optBoolean("strictSub"))
         if (err != null || dryRun) {
             smsRequests.remove(localId, request)
             c.send(Message(T.SMS_RESULT, JSONObject().put("ok", err == null).put("state", if (err == null) "sent" else "failed")
@@ -807,6 +846,7 @@ class Hub(private val app: TetherApp) : ConnectionListener {
 
     /** `tools` says what the Phone section of the iPhone's Link tab may offer (absent from older builds: hidden there). */
     fun statusJson(): JSONObject = app.sims.status(audio.helperStatus())
+        .put("health", Health.json(app))
         .put("tools", JSONObject().put("ussd", true).put("find", true).put("ringer", true).put("schedule", true))
         .put("ringer", ringer.mode()).put("dnd", ringer.dndAccess())
         .put(Ext.CAPS, extensions.capsJson())

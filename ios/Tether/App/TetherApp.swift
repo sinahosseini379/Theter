@@ -224,7 +224,7 @@ struct TetherApp: App {
     }
 
     private var content: some View {
-        RootView()
+        PhoneLock { RootView() }
             .environment(\.appModel, AppModel.shared)
             .environment(\.router, Router.shared)
             .onReceive(NotificationCenter.default.publisher(for: .CNContactStoreDidChange)) { _ in
@@ -250,5 +250,84 @@ struct TetherApp: App {
                     }
                 }
             }
+    }
+}
+
+import LocalAuthentication
+
+@MainActor
+enum PhoneAccess {
+    static func verify() async -> Bool {
+        let context = LAContext()
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error:nil) else { return false }
+        return (try? await context.evaluatePolicy(.deviceOwnerAuthentication,localizedReason:"باز کردن Phone با تأیید هویت")) == true
+    }
+}
+private struct PhoneLock<Content:View>: View {
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("phone.lock") private var enabled = false
+    @State private var unlocked = false
+    @State private var checking = false
+    @State private var generation = 0
+    let content: () -> Content
+
+    private func unlock() {
+        guard !checking, phase == .active else { return }
+        let current = generation
+        checking = true
+        Task { @MainActor in
+            let ok = await PhoneAccess.verify()
+            if generation == current { unlocked = ok }
+            checking = false
+        }
+    }
+    var body: some View {
+        Group {
+            if !enabled || unlocked {
+                content().privacySensitive(enabled)
+            } else {
+                VStack(spacing:18) {
+                    Image(systemName:"lock.shield.fill").font(.largeTitle).foregroundStyle(.teal)
+                    Text("Phone").font(.title.bold())
+                    Button("باز کردن با تأیید هویت") { unlock() }.buttonStyle(.borderedProminent).disabled(checking)
+                }
+            }
+        }
+        .background(PhonePrivacyShield(enabled: enabled))
+        .onChangeCompat(of:phase) { value in
+            if value == .background { generation += 1; unlocked = false }
+        }
+        .onChangeCompat(of:enabled) { value in unlocked = value }
+    }
+}
+
+
+// Cover presented sheets too while iOS takes the app switcher snapshot.
+private struct PhonePrivacyShield: UIViewRepresentable {
+    let enabled: Bool
+    final class Anchor: UIView {
+        let cover = UIView()
+        var enabled = false
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            cover.removeFromSuperview()
+            guard let scene = window?.windowScene else { return }
+            NotificationCenter.default.addObserver(self, selector: #selector(hideContents), name: UIScene.willDeactivateNotification, object: scene)
+            NotificationCenter.default.addObserver(self, selector: #selector(revealContents), name: UIScene.didActivateNotification, object: scene)
+        }
+        @objc private func hideContents() {
+            guard enabled, let window else { return }
+            cover.frame = window.bounds
+            cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            cover.backgroundColor = .systemBackground
+            window.addSubview(cover)
+        }
+        @objc private func revealContents() { cover.removeFromSuperview() }
+    }
+    func makeUIView(context: Context) -> Anchor { Anchor() }
+    func updateUIView(_ view: Anchor, context: Context) {
+        view.enabled = enabled
+        if !enabled { view.cover.removeFromSuperview() }
     }
 }

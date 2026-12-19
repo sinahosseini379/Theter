@@ -1,33 +1,36 @@
 # Phone برای Galaxy S8 و آیفون
 
-با Phone می‌توانید تماس‌ها و پیامک‌های سیم‌کارت‌های سامسونگ را روی آیفون دریافت کنید. دو گوشی از طریق وای‌فای مشترک یا هات‌اسپات سامسونگ ارتباط می‌گیرند. بلوتوث برای بیدار کردن برنامه و پیدا کردن دوبارهٔ مسیر اتصال کمک می‌کند. برای صدای تماس، اتصال شبکه را برقرار نگه دارید.
+با Phone می‌توانید تماس‌ها و پیامک‌های سامسونگ را روی آیفون مدیریت کنید. در نسخهٔ ۴۱، بعد از جفت‌سازی اولیه روی شبکه، اگر مسیر شبکه در دسترس نباشد، برنامه بلوتوث مستقیم L2CAP و سپس GATT را امتحان می‌کند. در این حالت برای تماس و پیامک هات‌اسپات یا Bluetooth Tethering لازم نیست. برای انتقال صدا باید دستیار صوتی سامسونگ فعال باشد.
 
 **برای شروع، دو برنامه را نصب کنید.** جفت‌سازی و راه‌اندازی دستیار صدا به روت نیاز ندارند. اگر می‌خواهید گوشی بالایی سامسونگ هنگام تماس ساکت شود یا روی S8 سازگار قطعی دوره‌ای BLE دارید، بخش آماده‌سازی کرنل و ماژول‌های اختیاری را هم بخوانید.
 
 [دانلود](#files) · [سامسونگ](#android) · [آیفون](#iphone) · [اتصال](#pair) · [کرنل و KernelSU](#kernel) · [ماژول‌ها](#modules) · [تست](#checks) · [عیب‌یابی و بازگشت](#rollback)
 
 <a id="files"></a>
-## ۱. دانلود نسخه‌های هماهنگ
+## ۱. دانلود نسخهٔ ۴۱
 
-این پروژه نسخهٔ سفارشی [Tether 1.3.8](https://github.com/amirwmr/tether/tree/v1.3.8) است. شمارهٔ نسخهٔ برنامه‌های اندروید و آیفون با هم فرق دارد. فایل اندروید در [ریلیز s8-v28](https://github.com/sinahosseini379/Theter/releases/tag/s8-v28) و فایل‌های آیفون و ماژول‌ها در [ریلیز s8-v27](https://github.com/sinahosseini379/Theter/releases/tag/s8-v27) قرار دارند.
+[انتشار Phone ۴۱](https://github.com/sinahosseini379/Theter/releases/tag/s8-v41) بر پایهٔ [Tether 1.3.8](https://github.com/amirwmr/tether/tree/v1.3.8) است. APK را روی سامسونگ نصب و **فقط یکی از سه IPA** را با پروفایل مناسب امضا کنید. ماژول‌های اختیاری همان نسخه‌های انتشار ۲۷ هستند.
 
 | کاربرد | فایل | توضیح |
 |---|---|---|
-| سامسونگ | [Phone-v28.apk](https://github.com/sinahosseini379/Theter/releases/download/s8-v28/Phone-v28.apk) | شناسهٔ برنامه `app.tether.android.s8` |
-| آیفون با امضای معمولی | [Phone-v23-unsigned.ipa](https://github.com/sinahosseini379/Theter/releases/download/s8-v27/Phone-v23-unsigned.ipa) | برای iOS 17 به بالا، قبل از نصب امضا کنید |
-| آیفون با پروفایل دارای مجوز تماس و پیام | [Phone-v23-resign.ipa](https://github.com/sinahosseini379/Theter/releases/download/s8-v27/Phone-v23-resign.ipa) | جایگزین فایل قبلی، نیازمند امضای مجدد |
+| سامسونگ | [Phone-v41.apk](https://github.com/sinahosseini379/Theter/releases/download/s8-v41/Phone-v41.apk) | شناسهٔ برنامه `app.tether.android.s8` |
+| آیفون با امضای معمولی | [Phone-v41-unsigned.ipa](https://github.com/sinahosseini379/Theter/releases/download/s8-v41/Phone-v41-unsigned.ipa) | iOS 17 به بالا |
+| آیفون با ویجت مستقل | [Phone-v41-widget.ipa](https://github.com/sinahosseini379/Theter/releases/download/s8-v41/Phone-v41-widget.ipa) | App Group مشترک برای اپ و افزونه |
+| آیفون با مجوزهای پیش‌فرض | [Phone-v41-resign.ipa](https://github.com/sinahosseini379/Theter/releases/download/s8-v41/Phone-v41-resign.ipa) | نیازمند App Group و مجوزهای تماس و پیام پیش‌فرض |
 | قطع صدای گوشی بالایی | [Phone-S8-Receiver-1.0.zip](https://github.com/sinahosseini379/Theter/releases/download/s8-v27/Phone-S8-Receiver-1.0.zip) | ماژول اختیاری KernelSU برای مسیر صدای S8 |
 | فریمور بلوتوث AQDG | [Phone-S8-AQDG-2.0.zip](https://github.com/sinahosseini379/Theter/releases/download/s8-v27/Phone-S8-AQDG-2.0.zip) | فقط برای ترکیب سخت‌افزار و رام تأییدشده در بخش ۵ |
 
-فایل‌های `Historical` و `S8-BLE-Check` برای عیب‌یابی و تاریخچه‌اند. برای نصب روزمره از جدول بالا استفاده کنید. پیش از نصب، هش فایل‌های دانلودشده را با [هش فایل‌های نسخهٔ ۲۸](https://github.com/sinahosseini379/Theter/releases/download/s8-v28/SHA256SUMS.txt) یا [هش فایل‌های نسخهٔ ۲۷](https://github.com/sinahosseini379/Theter/releases/download/s8-v27/SHA256SUMS.txt) مقایسه کنید. برای نمونه در پوشهٔ دانلود روی مک اجرا کنید و خط مربوط به همان فایل را تطبیق دهید.
+برای بررسی دانلود از [هش فایل‌های انتشار ۴۱](https://github.com/sinahosseini379/Theter/releases/download/s8-v41/Phone-v41-release-checksums.txt) و برای دو ماژول از [هش‌های انتشار ۲۷](https://github.com/sinahosseini379/Theter/releases/download/s8-v27/SHA256SUMS.txt) استفاده کنید. برای مثال در مک خروجی دستور زیر را با خط مربوط به فایل مقایسه کنید.
 
 ```sh
-shasum -a 256 Phone-v28.apk
+shasum -a 256 Phone-v41.apk
 ```
 
-## بازیابی بلوتوث در نسخهٔ ۲۸
+[راهنمای ویجت و حریم خصوصی](s8/Phone-v33.md) · [امکانات تماس، سلامت و پیامک](s8/Phone-v40.md) · [تست بلوتوث مستقیم](s8/Phone-v41.md) · [نتایج آزمایش نسخهٔ ۴۱](s8/research/S8-v41-Direct.md)
 
-اگر نسخهٔ ۲۷ را دارید، فقط [APK اندروید ۲۸](https://github.com/sinahosseini379/Theter/releases/download/s8-v28/Phone-v28.apk) را روی نسخهٔ قبلی نصب کنید و وضعیت دستیار صدا را بررسی کنید. آیفون ۲۳، فریمور AQDG 2.0 و ماژول Receiver 1.0 تغییری نکرده‌اند.
+نسخه‌های ۳۳ و ۴۰ در آرشیو Historical قرار دارند. برای استفاده از اتصال مستقیم، هر دو برنامه را به ۴۱ ارتقا دهید.
+
+## سابقهٔ بازیابی کانال بیدارسازی در نسخهٔ ۲۸
 
 **تست ۲۴ ساعته با نسخهٔ ۲۷** از ۱۷ تا ۱۸ دسامبر ۲۰۲۶ روی Galaxy S8 با فریمور `0xd2` انجام شد. یک قطع اتصال، ۱٬۰۶۸ تأیید دریافت و صفر کرش سرویس بلوتوث ثبت شد. الگوی قطعی هر ۴۵ ثانیه تکرار نشد. علت همان یک قطعی مشخص نیست.
 
@@ -39,7 +42,7 @@ shasum -a 256 Phone-v28.apk
 | نسخهٔ ۲۸، قطع آزمایشی با Link باز | ۰٫۳۶ ثانیه | ۲٫۸۳ ثانیه |
 | نسخهٔ ۲۸، قطع آزمایشی با آیفون قفل | ۲٫۴۶ ثانیه | ۴٫۹۸ ثانیه |
 
-در نسخهٔ ۲۸ هر حالت یک بار با قطع عمدی اتصال برنامه آزمایش شد. این زمان‌ها سقف بازیابی نیستند و هنوز تست ۲۴ ساعتهٔ نسخهٔ ۲۸ انجام نشده است. [گزارش فنی و زمان‌بندی رویدادها](s8/research/S8-v28-Recovery.md)
+در نسخهٔ ۲۸ هر حالت یک بار با قطع عمدی اتصال برنامه آزمایش شد. این زمان‌ها سقف بازیابی نیستند و ثبت نسخهٔ ۲۸ برای ارتقای برنامه زودتر متوقف شد. [گزارش فنی و زمان‌بندی رویدادها](s8/research/S8-v28-Recovery.md)
 
 <a id="android"></a>
 ## ۲. نصب سامسونگ و راه‌اندازی دستیار صدا
@@ -69,11 +72,15 @@ shasum -a 256 Phone-v28.apk
 - **وای‌فای مشترک** — هر دو گوشی را روی یک زیرشبکهٔ IPv4 قرار دهید. در صفحهٔ جفت‌سازی سامسونگ «وای‌فای مشترک» را روشن کنید. شبکهٔ مهمان با Client Isolation ممکن است ارتباط مستقیم را مسدود کند. قبل از اتصال به شبکهٔ عمومی این گزینه را خاموش کنید.
 - **هات‌اسپات** — هات‌اسپات سامسونگ را روشن کنید و آیفون را به آن وصل کنید. مصرف اینترنت همراه ممکن است هزینه داشته باشد.
 
-بلوتوث هر دو گوشی را روشن کنید. صبر کنید کنار TCP در سامسونگ آدرس خصوصی نمایش داده شود. در Link آیفون QR سامسونگ را اسکن کنید و منتظر **Connected** بمانید. QR را خصوصی نگه دارید. هنگام جابه‌جایی بین شبکه‌ها، هر دو گوشی باید به شبکهٔ جدید متصل شوند. برنامه سپس با کلیدهای قبلی مسیر تازه را جست‌وجو می‌کند.
+برای جفت‌سازی اولیه، بلوتوث هر دو گوشی را روشن کنید. صبر کنید کنار TCP در سامسونگ آدرس خصوصی نمایش داده شود. در Link آیفون QR سامسونگ را اسکن کنید و منتظر **Connected** بمانید. QR را خصوصی نگه دارید. هنگام جابه‌جایی بین شبکه‌ها، هر دو گوشی باید به شبکهٔ جدید متصل شوند. برنامه سپس با کلیدهای قبلی مسیر تازه را جست‌وجو می‌کند.
 
 برای نمایش وضعیت اتصال، شارژ و آنتن دو سیم‌کارت بدون Dynamic Island، در Link گزینهٔ «اعلان وضعیت به‌جای Live Activity» را روشن کنید و در تنظیمات اعلان‌های Phone نمایش روی Lock Screen را مجاز کنید. این اعلان بی‌صدا و قابل پاک کردن است. برای Live Activity، افزونهٔ امضاشده و مجوز آن لازم است.
 
 در Link وضعیت «بلوتوث پس‌زمینه» و Background App Refresh را جدا بررسی کنید. صف شدن درخواست، اجرای آن را تضمین نمی‌کند. تنظیمات Settings → General → Background App Refresh را ببینید. برای دریافت در حالت قفل، گوشی‌ها را در برد بلوتوث نگه دارید و Phone را از فهرست برنامه‌های اخیر آیفون نبندید.
+
+### اتصال بدون تترینگ پس از جفت‌سازی
+
+برای آزمایش، بلوتوث هر دو گوشی را روشن نگه دارید، اشتراک اینترنت را خاموش کنید و وای‌فای آیفون را از Settings قطع کنید. در Link عبارت **Connected over L2CAP** یا **Connected over GATT** را بررسی کنید. در سلامت دستگاه، Bluetooth Direct نشست اصلی را نشان می‌دهد. BLE Wake کانال جداگانهٔ بیدارسازی است. با برگشت وای‌فای، برنامه نشست سالم را حفظ می‌کند. کیفیت مکالمه روی GATT هنوز در تست واقعی تأیید نشده است.
 
 <a id="kernel"></a>
 ## ۵. بررسی و آماده‌سازی کرنل برای ماژول‌ها
@@ -125,7 +132,7 @@ ZIPها را از بخش دانلود روی حافظهٔ داخلی سامسو�
 
 ### گوشی بالایی سامسونگ · Phone S8 Receiver 1.0
 
-این ماژول را روی مدل و کارت صدای جدول بالا با نسخهٔ ۲۸ نصب کنید. «میکروفون آیفون (S8)» را در Phone روشن و دستیار صدا را بررسی کنید. در تماس منتقل‌شده، سرویس خروجی `HPOUT3 Digital Switch` را کنترل می‌کند. پس از پایان تماس یا انقضای علامت برنامه در حدود دو ثانیه، سرویس برای بازیابی وضعیت قبلی تلاش می‌کند.
+این ماژول را روی مدل و کارت صدای جدول بالا با نسخهٔ ۴۱ نصب کنید. «میکروفون آیفون (S8)» را در Phone روشن و دستیار صدا را بررسی کنید. در تماس منتقل‌شده، سرویس خروجی `HPOUT3 Digital Switch` را کنترل می‌کند. پس از پایان تماس یا انقضای علامت برنامه در حدود دو ثانیه، سرویس برای بازیابی وضعیت قبلی تلاش می‌کند.
 
 ```sh
 adb -d shell pidof receiver
@@ -178,7 +185,7 @@ adb -d shell 'dumpsys bluetooth_manager | grep -E "state: ON|hci_revision|Blueto
 
 ## Engineering notes
 
-The iPhone uses private IPv4 endpoints from the QR code. Android accepts TCP on port 41783 from the same subnet. When enabled, shared Wi-Fi addresses come before hotspot and PAN addresses in the QR. Share VPN remains restricted to tethered interfaces. Bluetooth PAN can provide an alternate IP route. The Android service retains legacy BLE support. Call control and sync use the upstream authenticated protocol over TCP. Opus voice uses encrypted UDP with session-specific keys and TCP fallback. iOS can suspend networking in the background.
+The iPhone uses private IPv4 endpoints from the QR code. Android accepts TCP on port 41783 from the same subnet. When enabled, shared Wi-Fi addresses come before hotspot and PAN addresses in the QR. Share VPN remains restricted to tethered interfaces. Bluetooth PAN can provide an alternate IP route. After initial pairing, the app can also carry authenticated control, sync and audio over direct L2CAP or GATT. Opus voice uses encrypted UDP with session-specific keys and TCP fallback. iOS can suspend networking in the background.
 
 | Source milestones | Changes |
 |---|---|
@@ -196,6 +203,9 @@ The iPhone uses private IPv4 endpoints from the QR code. Android accepts TCP on 
 | v23 | Phone branding, iPhone contacts, notification and signing options |
 | v24–27 | Adaptive uplink repair, staged audio routing and S8 receiver service |
 | v28 | Scan first on timeout, limit direct connection attempts and schedule BLE recovery explicitly |
+| v29–33 | Link history, widgets, audio processing, SMS scheduling and app lock |
+| v34–40 | Health alerts, diagnostics, call reports and local SMS tools |
+| v41 | Automatic direct Bluetooth fallback for calls and messages |
 
 [Build and tests](s8/README.md) · [Historical notes](s8/history) · [Upstream documentation](UPSTREAM.md) · [MIT license](LICENSE) · [Notices](NOTICE)
 

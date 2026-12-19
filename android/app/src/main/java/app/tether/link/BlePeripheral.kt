@@ -82,7 +82,15 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
         LinkLog.add("S8 v19: adaptive GATT TX, reverse BLE wake")
         try {
             // L2CAP channels need Android 10; Android 8 and 9 link over GATT only (the PSM read answers empty).
-            if (Build.VERSION.SDK_INT >= 29 && !noL2cap(ctx)) startL2cap()
+            if (Build.VERSION.SDK_INT >= 29 && !noL2cap(ctx)) {
+                // A failed CoC listener must not prevent GATT, advertising or reverse wakes.
+                try { startL2cap() }
+                catch (e: IOException) {
+                    LinkLog.add("L2CAP unavailable at startup, using GATT")
+                    val gen = generation
+                    Thread({ reopenL2cap(gen) }, "l2cap-retry").apply { isDaemon = true; start() }
+                }
+            }
             startGatt()
             reverse.start()
             startAdvertising()
@@ -113,6 +121,7 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
     @android.annotation.TargetApi(29) // started only on Android 10+
     private fun startL2cap() {
         val ss = adapter!!.listenUsingInsecureL2capChannel()   // insecure on purpose: see LinkSecurity
+        val listenerGeneration = generation
         l2cap = ss
         psm = ss.psm
         Thread({
@@ -122,13 +131,13 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
                     Log.i(TAG, "l2cap accepted from ${sock.remoteDevice.address}")
                     onTransport(L2capTransport(sock))
                 } catch (e: IOException) {
-                    if (running) {
+                    if (running && generation == listenerGeneration) {
                         // The listener died while we still run (Bluetooth hiccup): open a new one, or every later
                         // link would wait for the L2CAP timeout and fall back to GATT.
                         Log.w(TAG, "l2cap accept failed: ${e.message}; reopening the listener")
                         LinkLog.add("L2CAP listener failed; reopening")
                         runCatching { ss.close() }
-                        reopenL2cap()
+                        reopenL2cap(listenerGeneration)
                     }
                     break
                 }
@@ -142,9 +151,8 @@ class BlePeripheral(private val ctx: Context, private val onTransport: (Transpor
      * is back the PSM reads empty, so clients link over GATT at once instead of waiting for the L2CAP timeout.
      */
     @android.annotation.TargetApi(29)
-    private fun reopenL2cap() {
-        psm = 0
-        val gen = generation
+    private fun reopenL2cap(gen: Int) {
+        synchronized(this) { if (!running || gen != generation) return; psm = 0 }
         var attempt = 0
         while (running && gen == generation) {
             Thread.sleep(L2capReopen.delayMs(attempt))

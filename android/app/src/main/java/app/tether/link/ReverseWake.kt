@@ -76,6 +76,7 @@ internal class ReverseWake(private val ctx: Context) {
         delivery.disconnected()
         second = null
         connected = false
+        if (ready) Health.set(ctx,"ble",false)
         ready = false
         subscribed = false
         runCatching { old?.disconnect() }
@@ -221,6 +222,7 @@ internal class ReverseWake(private val ctx: Context) {
     }
     private fun startDelivery(notify: Boolean): Boolean {
         releaseRecoveryLock()
+        Health.set(ctx,"ble",true)
         ready = true
         subscribed = notify
         if (delivery.pending) note("resuming queued wake")

@@ -21,7 +21,7 @@ struct LinkView: View {
         NavigationStack {
             ScrollViewReader { scroller in
             List {
-                Section("S8 • TCP / UDP") {
+                Section("S8 • Wi-Fi / Bluetooth") {
                     Button { scanning = true } label: { Label("اسکن کد اتصال S8", systemImage: "qrcode.viewfinder") }
                     if !model.isPaired {
                         Text("هر دو گوشی را به یک وای‌فای وصل کن و «وای‌فای مشترک» را در صفحهٔ جفت‌سازی سامسونگ روشن کن، یا از هات‌اسپات یا تترینگ بلوتوث استفاده کن. وقتی آدرس TCP ظاهر شد، کد را اسکن کن.")
@@ -29,6 +29,20 @@ struct LinkView: View {
                     }
                 }
                 if model.isPaired {
+                    Section("مسیر ارتباط") {
+                        Text(stateLine)
+                        Text("ابتدا شبکهٔ مشترک و سپس بلوتوث مستقیم امتحان می‌شود. در حالت L2CAP یا GATT تترینگ لازم نیست. برای صدا دستیار سامسونگ باید فعال باشد.").font(.footnote)
+                    }
+                    PhoneOptions()
+                    AudioCheckPanel()
+                    Section("پاسخ خودکار پیامک") {
+                        ForEach(model.sims) { sim in
+                            NavigationLink { SmsRuleEditor(sim:sim) } label: { Text(model.simLabel(sim)) }
+                        }
+                    }
+                    Section {
+                        NavigationLink { DeviceHealthView() } label: { Label("سلامت دستگاه", systemImage: "waveform.path.ecg") }
+                    }
                     Section {
                         HStack(spacing: 14) {
                             Image(systemName: model.linkState.isConnected ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
@@ -39,7 +53,7 @@ struct LinkView: View {
                                 Text(model.peerName).font(.headline)
                                 Text(stateLine).font(.subheadline).foregroundStyle(.secondary)
                                 if model.linkState == .searching {
-                                    Text("در حال پیدا کردن سامسونگ روی شبکهٔ جدید. وای‌فای و بلوتوث هر دو گوشی را بررسی کن.")
+                                    Text("در حال جست‌وجوی سامسونگ روی شبکه یا بلوتوث مستقیم…")
                                         .font(.footnote)
                                         .foregroundStyle(.secondary)
                                 }
@@ -1286,5 +1300,254 @@ private struct QRScanner: UIViewControllerRepresentable {
             last = value
             onCode?(value)
         }
+    }
+}
+
+// Fresh transport statistics are kept separate from the last cached phone status.
+private struct DeviceHealthView: View {
+    @Environment(\.appModel) private var model
+    private func duration(_ ms: Int) -> String { String(format: "%.2f s", Double(ms)/1000) }
+    private func runtime(_ n: Int) -> String { String(format: "%02d:%02d:%02d",n/3600,n/60%60,n%60) }
+    private func condition(_ code: Int?) -> String {
+        switch code {
+        case 2: return "عادی"
+        case 3: return "دمای بیش از حد"
+        case 4: return "خرابی باتری"
+        case 5: return "ولتاژ بالا"
+        case 6: return "خطای باتری"
+        case 7: return "دمای پایین"
+        default: return "نامشخص"
+        }
+    }
+    private func stats(_ title: String, _ link: DeviceHealth.Link, _ dates: [String], _ color: Color) -> some View {
+        Section {
+            HStack {
+                Label(title, systemImage: title != "TCP" ? "antenna.radiowaves.left.and.right" : "network")
+                Spacer()
+                Text(link.up ? "متصل" : "قطع").foregroundStyle(link.up ? Color.teal : Color.orange)
+            }
+            if let age = link.seconds { LabeledContent("مدت اتصال در آخرین نمونه", value: runtime(age)) }
+            LabeledContent("قطعی امروز", value: String(link.drops.last ?? 0))
+            if let ms = link.lastLoss { LabeledContent("آخرین قطع", value: Date(timeIntervalSince1970: Double(ms)/1000).formatted()) }
+            if let last = link.last { LabeledContent("آخرین بازیابی", value: duration(last)) }
+            if let mean = link.mean { LabeledContent("میانگین بازیابی امروز", value: duration(mean)) }
+            VStack(alignment: .leading) {
+                Text("تعداد قطعی در هفت روز").font(.caption)
+                HStack(alignment: .bottom) {
+                    ForEach(Array(link.drops.indices), id: \.self) { i in
+                        VStack(spacing: 4) {
+                            Text(String(link.drops[i])).font(.caption.bold())
+                            RoundedRectangle(cornerRadius: 4).fill(color)
+                                .frame(height: max(2, 54 * CGFloat(link.drops[i])/CGFloat(max(1,link.drops.max() ?? 1))))
+                            Text(dates.indices.contains(i) ? String(dates[i].suffix(5)) : "—").font(.system(size: 10))
+                        }.frame(maxWidth: .infinity)
+                    }
+                }.monospacedDigit().environment(\.layoutDirection,.leftToRight)
+            }.padding(.vertical,6)
+        }
+    }
+    var body: some View { WithPerceptionTracking {
+        List {
+            if let s = model.liveStatus, model.linkState.isConnected {
+                Section("سامسونگ") {
+                    LabeledContent("وای‌فای سامسونگ", value: s.wifi ? "شبکهٔ فعال" : "غیرفعال یا هات‌اسپات")
+                    LabeledContent("دستیار صدا", value: s.helper.state)
+                    LabeledContent("فریمور بلوتوث", value: model.net?.firmware.map { $0 == "0xd2" ? "AQDG · 0xd2" : $0 } ?? "نامشخص")
+                    LabeledContent("سرویس گوشی بالایی", value: model.net?.receiverRunning.map { $0 ? "در حال اجرا" : "دیده نشد" } ?? "نامشخص")
+                    ForEach(s.sims) { sim in
+                        LabeledContent("SIM \(sim.slot+1) · \(sim.name)", value: sim.dbm.map { "\($0) dBm" } ?? "—")
+                    }
+                }
+                Section("باتری") {
+                    LabeledContent("شارژ",value:"\(s.battery)% " + (s.charging ? "⚡" : ""))
+                    LabeledContent("دما",value:s.temperature.map { String(format:"%.1f °C",Double($0)/10) } ?? "—")
+                    LabeledContent("وضعیت گزارش‌شدهٔ اندروید",value:condition(s.batteryHealth))
+                    if let saver = s.powerSaver { LabeledContent("ذخیرهٔ انرژی", value: saver ? "روشن" : "خاموش") }
+                }
+                MaintenancePanel()
+                if let h = s.health {
+                    if let direct = h.direct { stats("Bluetooth Direct",direct,h.days,.blue) }
+                    stats("BLE Wake", h.ble, h.days, .teal)
+                    stats("TCP", h.tcp, h.days, .indigo)
+                    Text("آمار مربوط به سرویس Phone سامسونگ است. TCP شامل هات‌اسپات هم می‌شود. بازیابی BLE تا آماده شدن کانال محاسبه می‌شود. در زمان توقف سرویس داده‌ای ثبت نمی‌شود.").font(.footnote).foregroundStyle(.secondary)
+                } else { Text("نسخهٔ ۳۳ اندروید برای گزارش لازم است.") }
+                Button("بررسی دوباره") { model.refreshNet(); model.requestSync() }
+            } else { Text("برای دریافت اطلاعات تازه، سامسونگ را متصل کنید.") }
+        }.navigationTitle("سلامت دستگاه").onAppear { model.refreshNet() }
+    } }
+}
+
+struct PhoneOptions: View {
+    @AppStorage("phone.lock") private var locked = false
+    @AppStorage("phone.jalali") private var solar = false
+    @AppStorage("phone.hide") private var hide = false
+    @AppStorage("phone.clean") private var clean = false
+    @AppStorage("phone.metrics") private var metrics = true
+    @AppStorage("phone.alert") private var alert = false
+    @State private var failed = false
+    @State private var verifying = false
+    var body: some View {
+        Section {
+            Toggle("قفل Phone با Face ID یا رمز دستگاه",isOn:Binding(get:{locked},set:{ value in
+                verifying = true
+                Task { @MainActor in
+                    if await PhoneAccess.verify() { locked = value } else { failed = true }
+                    verifying = false
+                }
+            })).disabled(verifying)
+            if failed { Text("تأیید هویت انجام نشد. تنظیمات رمز دستگاه را بررسی کنید.").foregroundStyle(.orange) }
+            Toggle("تاریخ شمسی در گفتگوها",isOn:$solar)
+            Toggle("پنهان کردن متن اعلان پیامک",isOn:$hide).disabled(locked)
+            Toggle("هشدار بعد از دو دقیقه قطع ارتباط",isOn:$alert)
+                .onChangeCompat(of:alert) { on in if !on { Notifications.shared.cancelConnectionAlert() } }
+        } header: { Text("حریم خصوصی و اعلان‌ها") } footer: {
+            Text("با قفل برنامه، پیامک‌های جدید بدون نام و متن نمایش داده می‌شوند و پاسخ سریع غیرفعال است. برای تماس روی صفحهٔ قفل، CallKit را فعال کنید.")
+        }
+        Section {
+            Toggle("کاهش نویز و تنظیم بلندی میکروفون",isOn:$clean)
+            Toggle("کیفیت زنده در صفحهٔ تماس Phone",isOn:$metrics)
+        } footer: { Text("پردازش اضافه از تماس بعدی اجرا می‌شود. در صورت افت کیفیت آن را خاموش کنید.") }
+        Section {
+            LabeledContent("ویجت صفحهٔ اصلی",value:PhoneSnapshot.shared == nil ? "نیاز به App Group" : "آماده")
+        }
+    }
+}
+
+
+private struct MaintenancePanel: View {
+    @Environment(\.appModel) private var model
+    @State private var restart = ""
+    @State private var confirm = false
+    @AppStorage("phone.healthAlerts") private var alerts = false
+    private func bytes(_ n:Int64)->String { ByteCountFormatter.string(fromByteCount:n,countStyle:.file) }
+    var body: some View { WithPerceptionTracking {
+        if let s = model.liveStatus, s.phoneTools == true {
+            Section("منابع سامسونگ") {
+                if let total = s.ramTotal, let free = s.ramFree {
+                    LabeledContent("RAM مصرفی",value:bytes(total-free)+" / "+bytes(total))
+                }
+                if let total = s.diskTotal, let free = s.diskFree {
+                    LabeledContent("فضای آزاد",value:bytes(free)+" / "+bytes(total))
+                }
+                if let thermal = s.thermal {
+                    let levels = ["عادی","کمی گرم","متوسط","شدید","بحرانی","اضطراری","خاموشی"]
+                    LabeledContent("وضعیت حرارتی دستگاه",value:levels.indices.contains(thermal) ? levels[thermal] : "نامشخص")
+                }
+                LabeledContent("زمان تخمینی باتری",value:s.charging ? "در حال شارژ" : s.minutesLeft.map { "\($0 / 60) ساعت و \($0 % 60) دقیقه" } ?? "در حال نمونه‌گیری")
+                ForEach(s.sims) { sim in
+                    LabeledContent("دیتای ۳۰ روز · \(sim.name)",value:model.net?.usage?[String(sim.sub)].map(bytes) ?? "نامشخص")
+                }
+            }
+            Section {
+                Toggle("هشدارهای سلامت",isOn:$alerts)
+                Button("راه‌اندازی دوبارهٔ دستیار صوتی") { restart = "restartHelper"; confirm = true }
+                    .disabled(model.netPending != nil || model.callScreen != nil)
+                Button("راه‌اندازی دوبارهٔ اتصال") { restart = "restartLink"; confirm = true }
+                    .disabled(model.netPending != nil || model.callScreen != nil)
+                if let line = model.maintenanceLine { Text(line).font(.footnote) }
+                if let err = model.net?.err { Text(err).foregroundStyle(.orange) }
+            } footer: {
+                Text("هشدارها هنگام دریافت گزارش تازه برای شارژ ۲۰٪ و کمتر، دمای باتری ۴۵ درجه و بالاتر، فشار حرارتی شدید یا دیده نشدن سرویس گوشی بالایی و تغییر نسخهٔ مورد انتظار بلوتوث S8 فعال می‌شوند.")
+            }
+            .confirmationDialog(restart == "restartHelper" ? "دستیار صوتی موقتاً متوقف و دوباره اجرا شود؟" : "اتصال همهٔ دستگاه‌ها موقتاً قطع و ارتباط دوباره راه‌اندازی شود؟",isPresented:$confirm) {
+                Button("ادامه",role:.destructive) {
+                    model.maintenanceLine = nil
+                    model.setNet(restart,on:true)
+                }
+            }
+        }
+    } }
+}
+
+private struct AudioCheckPanel: View {
+    @Environment(\.appModel) private var model
+    @AppStorage("phone.noRepair") private var disabled = false
+    @AppStorage("phone.reports") private var reports = "[]"
+    @State private var result = ""
+    @State private var checking = false
+    var body: some View { WithPerceptionTracking {
+        Section {
+            Toggle("بازیابی خودکار صدای یک‌طرفه",isOn:Binding(get:{ !disabled },set:{ disabled = !$0 }))
+            Button("تست ۲ ثانیه‌ای میکروفون و اتصال پیش از تماس") {
+                checking = true
+                model.echoTest()
+                model.refreshNet()
+                model.requestSync()
+                let session = AVAudioSession.sharedInstance()
+                let granted: Bool
+                if #available(iOS 17, *) { granted = AVAudioApplication.shared.recordPermission == .granted }
+                else { granted = session.recordPermission == .granted }
+                let mic = granted && session.isInputAvailable
+                let route = session.currentRoute.outputs.map { $0.portName }.joined(separator:", ")
+                result = (mic ? "میکروفون در دسترس" : "مجوز یا ورودی میکروفون در دسترس نیست") + " · " + (route.isEmpty ? "خروجی نامشخص" : route)
+                Task { @MainActor in
+                    if mic {
+                        result = "دو ثانیه صحبت کنید…"
+                        result = await MicProbe.run(model)
+                    }
+                    checking = false
+                }
+            }.disabled(checking || !model.linkState.isConnected || model.callScreen != nil)
+            if !result.isEmpty {
+                Text(result)
+                Text("دستیار سامسونگ · " + (model.liveStatus?.helper.state ?? "نامشخص"))
+                if let line = model.extensionLine { Text(line) }
+            }
+            NavigationLink("گزارش کیفیت تماس‌ها") {
+                List {
+                    let list = (try? JSONDecoder().decode([String].self,from:Data(reports.utf8))) ?? []
+                    if list.isEmpty { Text("هنوز گزارشی ثبت نشده") }
+                    ForEach(Array(list.enumerated()),id:\.offset) { _,r in Text(r).font(.callout.monospacedDigit()) }
+                    if !list.isEmpty { Button("پاک کردن گزارش‌ها",role:.destructive) { reports = "[]" } }
+                }.navigationTitle("۲۰ نشست صوتی اخیر")
+            }
+        } header: { Text("مسیر صدا") } footer: {
+            Text("دو ثانیه صحبت کنید. صدا ذخیره یا ارسال نمی‌شود. سطح صدای میکروفون، مسیر صوتی، دستیار و رفت‌وبرگشت ارتباط بررسی می‌شود. تأیید صدای مودم نیاز به تماس واقعی دارد. توقف یک جهت جریان صوتی برای چهار نمونه باعث حداکثر دو تلاش برای بازسازی مسیر آیفون می‌شود.")
+        }
+    } }
+}
+
+private final class MicProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var peak: Float = 0
+    private func consume(_ buffer: AVAudioPCMBuffer) {
+        guard let channel = buffer.floatChannelData?[0] else { return }
+        var value: Float = 0
+        for i in 0..<Int(buffer.frameLength) { value = max(value,abs(channel[i])) }
+        lock.lock(); peak = max(peak,value); lock.unlock()
+    }
+    private func measured() -> Float { lock.lock(); defer { lock.unlock() }; return peak }
+    @MainActor static func run(_ model:AppModel) async -> String {
+        guard model.callScreen == nil, model.activeCalls.isEmpty else { return "تماس فعال است" }
+        let session = AVAudioSession.sharedInstance()
+        let category = session.category, mode = session.mode, options = session.categoryOptions
+        let engine = AVAudioEngine()
+        let probe = MicProbe()
+        var installed = false
+        defer {
+            engine.stop()
+            if installed { engine.inputNode.removeTap(onBus:0) }
+            if model.callScreen == nil && model.activeCalls.isEmpty {
+                try? session.setActive(false,options:.notifyOthersOnDeactivation)
+                try? session.setCategory(category,mode:mode,options:options)
+            }
+        }
+        do {
+            try session.setCategory(.playAndRecord,mode:.voiceChat,options:[.allowBluetooth])
+            try session.setActive(true)
+            let node = engine.inputNode
+            let format = node.outputFormat(forBus:0)
+            guard format.sampleRate > 0, format.channelCount > 0 else { return "ورودی صدا موجود نیست" }
+            node.installTap(onBus:0,bufferSize:1024,format:format) { buffer,_ in probe.consume(buffer) }
+            installed = true
+            try engine.start()
+            for _ in 0..<20 {
+                try await Task.sleep(nanoseconds:100_000_000)
+                if model.callScreen != nil || !model.activeCalls.isEmpty || UIApplication.shared.applicationState != .active { return "آزمایش متوقف شد" }
+            }
+            let route = session.currentRoute
+            let line = (route.inputs.first?.portName ?? "—") + " → " + (route.outputs.first?.portName ?? "—")
+            return line + (probe.measured() > 0.003 ? " · سیگنال دریافت شد" : " · صدای کافی دریافت نشد")
+        } catch { return "آزمایش میکروفون کامل نشد" }
     }
 }

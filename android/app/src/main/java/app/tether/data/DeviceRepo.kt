@@ -246,6 +246,11 @@ class SimRepo(private val ctx: Context) {
                 .put("name", info.displayName?.toString() ?: "SIM ${info.simSlotIndex + 1}")
                 .put("carrier", t.networkOperatorName?.takeIf { it.isNotBlank() } ?: info.carrierName?.toString() ?: "")
                 .apply { country(t)?.let { put("country", it) } }
+                .apply {
+                    if (Build.VERSION.SDK_INT >= 29) runCatching {
+                        t.signalStrength?.cellSignalStrengths?.firstOrNull { it.dbm in -160..-20 }?.dbm?.let { put("dbm",it) }
+                    }
+                }
                 .put("signal", live[info.subscriptionId]?.level ?: (if (Build.VERSION.SDK_INT >= 28) t.signalStrength?.level else null) ?: 0)
                 .apply { live[info.subscriptionId]?.let { l ->
                     l.net?.let { put("net", it) }; put("service", l.service); put("roaming", l.roaming)
@@ -323,6 +328,24 @@ class SimRepo(private val ctx: Context) {
         null
     }
 
+    private val drain = DrainWindow()
+
+    // Query only on explicit refresh, and never fall back to all subscriptions.
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    fun usage(): JSONObject {
+        val result = JSONObject()
+        val end = System.currentTimeMillis()
+        val manager = ctx.getSystemService(android.app.usage.NetworkStatsManager::class.java)
+        for (sim in sims()) runCatching {
+            val sub = sim.getInt("sub")
+            val id = tm.createForSubscriptionId(sub).subscriberId?.takeIf { it.isNotBlank() } ?: return@runCatching
+            val b = manager.querySummaryForDevice(ConnectivityManager.TYPE_MOBILE, id, end-30L*86400000, end)
+            result.put(sub.toString(), b.rxBytes+b.txBytes)
+        }
+        return result
+    }
+
     fun status(helper: JSONObject): JSONObject {
         val bat = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = bat?.let { it.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / maxOf(1, it.getIntExtra(BatteryManager.EXTRA_SCALE, 100)) } ?: 0
@@ -332,6 +355,21 @@ class SimRepo(private val ctx: Context) {
         val def = SubscriptionManager.getDefaultVoiceSubscriptionId().takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
         return JSONObject()
             .put("device", Settings.Global.getString(ctx.contentResolver, "device_name") ?: android.os.Build.MODEL)
+            .apply {
+                bat?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)?.takeIf { it in -500..1200 }?.let { put("temperature",it) }
+                bat?.getIntExtra(BatteryManager.EXTRA_HEALTH,0)?.takeIf { it>0 }?.let { put("batteryHealth",it) }
+                put("phoneTools", true)
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= 29) put("thermal",ctx.getSystemService(android.os.PowerManager::class.java).currentThermalStatus)
+                    val ram = android.app.ActivityManager.MemoryInfo()
+                    ctx.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(ram)
+                    put("ramTotal",ram.totalMem); put("ramFree",ram.availMem)
+                    val disk = android.os.StatFs(ctx.filesDir.path)
+                    put("diskTotal",disk.totalBytes); put("diskFree",disk.availableBytes)
+                    drain.sample(level, plugged || bat == null, android.os.SystemClock.elapsedRealtime())?.let { put("minutesLeft",it) }
+                }
+                put("powerSaver",ctx.getSystemService(android.os.PowerManager::class.java).isPowerSaveMode)
+            }
             .put("battery", level).put("charging", plugged)
             .put("sims", JSONArray(sims()))
             .apply { def?.let { put("defaultSub", it) } }
@@ -344,4 +382,17 @@ class SimRepo(private val ctx: Context) {
     /** Whether Tether is the default phone app: the dialer role from Android 10, Telecom's default dialer before. */
     fun isDialer() = if (Build.VERSION.SDK_INT >= 29) ctx.getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_DIALER)
         else telecom.defaultDialerPackage == ctx.packageName
+}
+
+internal class DrainWindow {
+    private var start = -1L
+    private var initial = 0
+    private var last = 0
+    @Synchronized fun sample(level:Int, plugged:Boolean, now:Long):Long? {
+        if (plugged || level !in 1..100) { start = -1; return null }
+        if (start < 0 || last < level || now < start) { start = now; initial = level }
+        last = level
+        if (initial-level < 2 || now-start < 600000) return null
+        return (now-start)*level/(initial-level)/60000
+    }
 }

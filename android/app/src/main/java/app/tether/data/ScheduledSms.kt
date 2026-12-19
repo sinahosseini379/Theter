@@ -37,6 +37,7 @@ data class Scheduled(val id: String, val to: String, val body: String, val at: L
             b.optString("to").isBlank() -> "empty recipient"
             b.optString("body").isEmpty() -> "empty text"
             b.optString("body").length > MAX_BODY -> "text too long"
+            b.optBoolean("requireFuture") && b.optLong("at") <= now -> "scheduled time has passed"
             b.optLong("at") <= 0 || b.optLong("at") > now + MAX_AHEAD_MS -> "bad time"
             else -> null
         }
